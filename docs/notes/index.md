@@ -6,6 +6,10 @@
 - **开源拆解**：对 Claude Code、OpenHands、Codex CLI 等项目的架构笔记
 - **论文与文章摘录**：Context Engineering、Compaction、Eval 设计等专题思考
 
+## 笔记列表
+
+- [2026-12-02：LLM 客户端 SDK vs Agent SDK，以及 OpenAI 与 Anthropic 协议差异](/notes/2026-12-02-llm-sdk-vs-agent-sdk)
+
 ## 记录规范
 
 直接在本目录新建 `YYYY-MM-DD-topic.md`，并在 `docs/.vitepress/config.ts` 的 `/notes/` 侧边栏加一行即可发布。

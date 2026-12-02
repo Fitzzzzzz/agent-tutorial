@@ -18,7 +18,13 @@ export default defineConfig({
       '/notes/': [
         {
           text: '学习笔记与踩坑',
-          items: [{ text: '笔记索引', link: '/notes/' }],
+          items: [
+            { text: '笔记索引', link: '/notes/' },
+            {
+              text: 'LLM SDK vs Agent SDK 与协议差异',
+              link: '/notes/2026-12-02-llm-sdk-vs-agent-sdk',
+            },
+          ],
         },
       ],
       '/adr/': [
