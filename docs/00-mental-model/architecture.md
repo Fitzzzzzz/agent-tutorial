@@ -4,31 +4,43 @@
 
 ## 四层目标架构
 
-```text
-+-------------------------------------------------------------------+
-|  交互层 (UI / Clients)           CLI/TUI  |  Web GUI  |  Webhook  |
-+-------------------------------------------------------------------+
-                 ▲ 下行事件流 (text_delta / tool_call / need_approval)
-                 ▼ 上行指令   (user_input / approve / cancel)
-+-------------------------------------------------------------------+
-|  核心运行时 (Agent Runtime / src/mini_agent)                       |
-|                                                                   |
-|  ┌─────────────────┐    ┌──────────────────┐   ┌───────────────┐  |
-|  │   Agent Loop    │───▶│  Context Engine  │   │  Orchestrator │  |
-|  │ 状态机/重试/熔断  │    │ 组装/压缩/缓存优化 │   │ 子Agent与隔离  │  |
-|  └────────┬────────┘    └──────────────────┘   └───────────────┘  |
-|           │                                                       |
-|           ▼                                                       |
-|  ┌─────────────────┐    ┌──────────────────┐   ┌───────────────┐  |
-|  │ Tools & Safety  │    │ Session & Memory │   │ Observability │  |
-|  │ 注册/审批/沙箱   │    │ 持久化/长期记忆   │   │  Trace / Eval │  |
-|  └─────────────────┘    └──────────────────┘   └───────────────┘  |
-+-------------------------------------------------------------------+
-                 │ OpenAI 兼容协议适配层（屏蔽各家服务商差异）
-                 ▼
-+-------------------------------------------------------------------+
-|  模型层 (LLM Providers)   OpenAI / DeepSeek / OpenRouter / Ollama |
-+-------------------------------------------------------------------+
+```mermaid
+flowchart TB
+  subgraph UI["交互层 (UI / Clients)"]
+    direction LR
+    CLI["CLI / TUI"]
+    Web["Web GUI"]
+    Hook["Webhook / Bot"]
+  end
+
+  subgraph Runtime["核心运行时 (Agent Runtime / src/mini_agent)"]
+    direction TB
+    Loop["Agent Loop（状态机 / 重试 / 熔断）"]
+    Context["Context Engine（组装 / 压缩 / 缓存优化）"]
+    Orch["Orchestrator（子 Agent 与上下文隔离）"]
+    Tools["Tools & Safety（注册 / 审批 / 沙箱）"]
+    Memory["Session & Memory（持久化 / 长期记忆）"]
+    Obs["Observability（Trace / Eval）"]
+
+    Loop --> Context
+    Loop --> Tools
+    Loop --> Orch
+    Context --> Memory
+    Loop -.-> Obs
+    Tools -.-> Obs
+  end
+
+  subgraph Providers["模型层 (LLM Providers)"]
+    direction LR
+    OpenAI["OpenAI"]
+    DeepSeek["DeepSeek"]
+    OpenRouter["OpenRouter"]
+    Ollama["本地 Ollama"]
+  end
+
+  UI -- "上行指令: user_input / approve / cancel" --> Runtime
+  Runtime -- "下行事件流: text_delta / tool_call / need_approval" --> UI
+  Runtime -- "OpenAI 兼容协议适配层" --> Providers
 ```
 
 ## 贯穿全项目的 4 条设计原则

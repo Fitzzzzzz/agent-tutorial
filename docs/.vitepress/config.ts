@@ -1,11 +1,22 @@
-import { defineConfig } from 'vitepress';
+import { withMermaid } from 'vitepress-plugin-mermaid';
 
-export default defineConfig({
+export default withMermaid({
   lang: 'zh-CN',
   title: 'Build Your Own Agent',
   description: '用 TypeScript 从零构建 AI Agent：学习笔记、架构设计与渐进式实战教程',
   base: process.env.VITEPRESS_BASE || '/',
   lastUpdated: true,
+
+  vite: {
+    optimizeDeps: {
+      // mermaid v11 内部依赖 fastdom 等 CJS 模块，必须让 Vite 预构建为 ESM，否则 dev 模式会白屏
+      include: ['mermaid'],
+    },
+  },
+
+  mermaid: {
+    // 跟随 VitePress 亮/暗主题，保持简洁可读
+  },
 
   themeConfig: {
     nav: [
