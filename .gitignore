@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Environment variables (never commit real API keys)
+.env
+.env.local
+.env.*.local
+
+# VitePress build & cache
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+
+# Runtime logs & local sessions
+*.log
+.sessions/
+.traces/
+
+# Local agent harness skills
+skills/
+
+# OS & Editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/settings.json

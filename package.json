@@ -1,0 +1,24 @@
+{
+  "name": "agent-tutorial",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "从零构建 AI Agent 的渐进式实战与教程网站（TypeScript + OpenAI 兼容协议 + VitePress）",
+  "scripts": {
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs",
+    "stage:01": "tsx stages/01-chatbot/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "openai": "^4.77.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitepress": "^1.5.0"
+  }
+}
