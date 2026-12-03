@@ -32,6 +32,10 @@ export default withMermaid({
           items: [
             { text: '笔记索引', link: '/notes/' },
             {
+              text: '原生 Tool Calling 的底层原理',
+              link: '/notes/2026-12-03-native-tool-calling-under-the-hood',
+            },
+            {
               text: 'LLM SDK vs Agent SDK 与协议差异',
               link: '/notes/2026-12-02-llm-sdk-vs-agent-sdk',
             },
