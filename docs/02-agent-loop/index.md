@@ -2,6 +2,31 @@
 
 > 对应源码：`stages/02-mini-agent/index.ts`、`stages/02-mini-agent/tools.ts`
 
+## 在这章你会看到什么
+
+模型不再只是“动嘴聊天”，而是会自主决定调用本地工具、并行采集信息，甚至在工具报错后自动换方案排查：
+
+```agent-console
+$ npm run stage:02
+Stage 02 Mini Agent 已启动（model: deepseek-flash，工具数: 3），输入 exit 退出。
+
+You > 帮我看一下 package.json 的版本号，以及最近一次 git commit 做了什么
+  [Step 1 Tool] read_file({"filePath": "package.json"})
+  [Step 1 Result] { "name": "agent-tutorial", "version": "0.1.0", "private": true, ...
+  [Step 1 Tool] run_command({"command": "git log -n 1 --stat"})
+  [Step 1 Result] commit 3f89c32 feat(stage-01): init agent tutorial scaffold ...
+Agent > 项目名为 agent-tutorial，版本号 0.1.0；最近一次提交 3f89c32 初始化了项目脚手架与 Stage 01。
+
+You > 帮我读一下 not-exist.json，如果不存在就看看当前目录有哪些 json 文件
+  [Step 1 Tool] read_file({"filePath": "not-exist.json"})
+  [Step 1 Result] Error: 执行工具 read_file 失败: ENOENT: no such file or directory ...
+  [Step 2 Tool] list_dir({"dirPath": "."})
+  [Step 2 Result] .env.example  README.md  docs/  package.json  package-lock.json  tsconfig.json ...
+Agent > not-exist.json 不存在。当前目录下共有 3 个 json 文件：package.json、package-lock.json、tsconfig.json。
+
+You > exit
+```
+
 ## 上一章的瓶颈是什么？
 
 在 [01. LLM API 与多轮 Chatbot](/01-llm-and-chat/) 中，每次用户提问只对应 1 次 LLM 请求，程序只能“你问一句、模型答一句”。由于模型看不到本地文件系统，也无法执行命令，遇到真实工程问题只能靠猜。
@@ -9,8 +34,6 @@
 本章跨过 **Chatbot → Agent** 最核心的分水岭：**把模型放进一个 `while` 循环里，并赋予它调用工具（Tool Calling）的能力**。
 
 ## 核心数据流
-
-ASCII 速览版：
 
 ```text
 用户输入 -> append(user)
@@ -27,21 +50,6 @@ ASCII 速览版：
       │                                │
       │                                ▼
       └──────────────────────── append(role: "tool", tool_call_id)
-```
-
-Mermaid 流程图版（方便对比可视化效果）：
-
-```mermaid
-flowchart TD
-  U["用户输入"] --> AU["append(user)"]
-  AU --> LLM["调用 LLM（携带 messages + tools Schema）"]
-  LLM --> Check{"返回 tool_calls?"}
-  Check -- "否" --> AA["append(assistant)"]
-  AA --> Done["结束本轮，等待下次用户输入"]
-  Check -- "是" --> AT["append(assistant + tool_calls)"]
-  AT --> Exec["执行对应本地工具（异常转为错误文本）"]
-  Exec --> AR["append(role: tool, tool_call_id)"]
-  AR --> LLM
 ```
 
 > 关键理解：**模型从来不直接执行任何代码，也看不到你的 `executeTool` 函数实现**。模型看到的只是一份纯 JSON 的“工具说明书”（`toolDefinitions`），然后在输出里给出结构化意图（“请帮我用参数 `{ filePath: 'package.json' }` 调用 `read_file`”）。真正动手执行的是你本地的 Node 进程，执行完再把结果作为 `role: "tool"` 喂回给模型。
@@ -119,26 +127,20 @@ flowchart LR
 
 在 `stream: true` 模式下，`delta.tool_calls` 不会一次性到达，而是按 `index` 拆成多个碎片 chunk 到达，必须全部拼接完成后才能 `JSON.parse` 执行：
 
-```mermaid
-flowchart LR
-  subgraph SSE["SSE 到达的碎片 Chunks"]
-    direction TB
-    C1["Chunk 1: index=0, id=call_abc, name=read_file"]
-    C2["Chunk 2: index=0, arguments 片段 1: '{file'"]
-    C3["Chunk 3: index=0, arguments 片段 2: 'Path:pa'"]
-    C4["Chunk 4: index=0, arguments 片段 3: 'ckage.json}'"]
-    C5["Chunk 5: finish_reason=tool_calls"]
-  end
+```text
+SSE Chunk 1:  delta.tool_calls = [{ index: 0, id: "call_abc", function: { name: "read_file", arguments: "" } }]
+SSE Chunk 2:  delta.tool_calls = [{ index: 0,                 function: { arguments: '{"file' } }]
+SSE Chunk 3:  delta.tool_calls = [{ index: 0,                 function: { arguments: 'Path":"pa' } }]
+SSE Chunk 4:  delta.tool_calls = [{ index: 0,                 function: { arguments: 'ckage.json"}' } }]
+SSE Chunk 5:  finish_reason = "tool_calls"   <-- 流结束，拼完整后再 JSON.parse 执行
 
-  Agg["toolCallMap.get(0)<br/>id: call_abc<br/>name: read_file<br/>arguments: '{filePath: package.json}'"]
-  Exec["JSON.parse -> executeTool()"]
+                ▼ 按 index 聚合进 toolCallMap（并行调用时 index 为 0, 1, ...）
 
-  C1 --> Agg
-  C2 --> Agg
-  C3 --> Agg
-  C4 --> Agg
-  C5 -- "流结束，触发执行" --> Exec
-  Agg --> Exec
+toolCallMap.get(0) = {
+  id: "call_abc",
+  type: "function",
+  function: { name: "read_file", arguments: '{"filePath":"package.json"}' }
+}
 ```
 
 对应实现：

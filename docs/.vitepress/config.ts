@@ -1,4 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { withMermaid } from 'vitepress-plugin-mermaid';
+
+const agentConsoleGrammar = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL('./grammars/agent-console.json', import.meta.url)),
+    'utf-8',
+  ),
+);
 
 export default withMermaid({
   lang: 'zh-CN',
@@ -6,6 +15,10 @@ export default withMermaid({
   description: '用 TypeScript 从零构建 AI Agent：学习笔记、架构设计与渐进式实战教程',
   base: process.env.VITEPRESS_BASE || '/',
   lastUpdated: true,
+
+  markdown: {
+    languages: [agentConsoleGrammar],
+  },
 
   vite: {
     optimizeDeps: {
