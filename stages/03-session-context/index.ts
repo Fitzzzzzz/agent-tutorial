@@ -128,7 +128,7 @@ async function callLLMWithStream(messages: Message[]): Promise<StreamResult> {
   return { content, toolCalls, usage };
 }
 
-// #region context-managed-loop
+// #region maybe-compact
 async function maybeCompact(
   sessionId: string,
   messages: Message[],
@@ -165,7 +165,9 @@ async function maybeCompact(
   );
   return result.newMessages;
 }
+// #endregion maybe-compact
 
+// #region agent-turn
 async function runAgentTurn(
   sessionId: string,
   messages: Message[],
@@ -228,7 +230,7 @@ async function runAgentTurn(
   console.log(`\n[熔断] 已达到单轮最大步数上限 (${MAX_STEPS})，停止继续循环。\n`);
   return currentMessages;
 }
-// #endregion context-managed-loop
+// #endregion agent-turn
 
 function parseArgs(argv: string[]): { resume?: string; list: boolean } {
   let resume: string | undefined;

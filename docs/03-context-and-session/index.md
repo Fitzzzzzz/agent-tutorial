@@ -159,6 +159,14 @@ Stage 03 采用的是当前工业界（Claude Code、Codex CLI、Cursor、OpenHa
 3. **LLM 提炼结构化交接单**：用专门的压缩 System Prompt 调用一次模型，要求按固定 4 段结构输出——`1. 用户目标与约束`、`2. 已确认的关键事实（文件/符号/命令结果）`、`3. 已完成事项与当前结论`、`4. 未完成或待跟进问题`。
 4. **数组重组 + 写入检查点**：将内存中的 `messages` 替换为 `[systemMsg, summaryBlock, ...keptMessages]`，并把一条 `type: "compaction"` 记录追加到 JSONL 磁盘日志（原始历史永不删除）。
 
+核心压缩实现（`compactMessages`：切片 → 转写 → LLM 摘要 → 数组重组）：
+
+<<< @/../stages/03-session-context/context.ts#compact-messages
+
+阈值触发与检查点落盘（`maybeCompact`：水位达 80% 或收到 `/compact` 时触发，并将压缩检查点追加写入 JSONL）：
+
+<<< @/../stages/03-session-context/index.ts#maybe-compact
+
 > **延伸阅读**：这里实现的是工业界主流范式的最小闭环版；如果想了解生产级 Agent 完整的 **4 级上下文治理漏斗**（包括零成本的 Tool Result Clearing、增量防失真摘要、复用 KV Cache 做压缩等进阶手段），详见学习笔记：[业界主流的 Agent 上下文压缩（Compaction）方案拆解](/notes/2026-12-10-context-compaction-strategies)。
 
 #### 避坑核心：为什么不能直接 `messages.slice(-N)`？
@@ -176,9 +184,9 @@ messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(
      [1..2] 压缩成摘要，[3..7] 完整保留，每组 tool_calls / tool 天然成对！
 ```
 
-安全切分与结构化压缩实现：
+安全切分点实现（按 `user` 轮次边界切分，天然保证每组 `tool_calls` 与 `tool` 成对完整）：
 
-<<< @/../stages/03-session-context/context.ts#safe-compaction
+<<< @/../stages/03-session-context/context.ts#safe-split
 
 ### 5. Prompt Cache 友好设计
 
@@ -189,9 +197,9 @@ messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(
 
 <<< @/../stages/03-session-context/index.ts#static-system-prompt
 
-核心循环集成自动压缩与落盘：
+将自动压缩与 JSONL 落盘接入 Agent 主循环：
 
-<<< @/../stages/03-session-context/index.ts#context-managed-loop
+<<< @/../stages/03-session-context/index.ts#agent-turn
 
 ## 动手运行与实验
 

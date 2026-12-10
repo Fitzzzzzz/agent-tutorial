@@ -51,7 +51,7 @@ export function estimateMessagesTokens(messages: Message[]): number {
 }
 // #endregion token-budget
 
-// #region safe-compaction
+// #region safe-split
 /**
  * 计算安全的压缩切分点（绝不拆散 assistant(tool_calls) 与其配对的 role: "tool" 消息！）
  * 返回保留区间的起始下标 keptStartIndex；若消息太少不适合压缩，返回 -1。
@@ -78,7 +78,9 @@ export function findSafeSplitIndex(messages: Message[], keepRecentUserTurns = 2)
   // 从倒数第 keepRecentUserTurns 个 user 提问处切分，天然保证 tool_calls/tool 完整成对
   return userTurnIndices[userTurnIndices.length - keepRecentUserTurns];
 }
+// #endregion safe-split
 
+// #region compact-messages
 export interface CompactionResult {
   compacted: boolean;
   summary?: string;
@@ -170,4 +172,4 @@ export async function compactMessages(
     tokensAfter: estimateMessagesTokens(newMessages),
   };
 }
-// #endregion safe-compaction
+// #endregion compact-messages
