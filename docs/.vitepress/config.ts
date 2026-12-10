@@ -45,6 +45,10 @@ export default withMermaid({
           items: [
             { text: '笔记索引', link: '/notes/' },
             {
+              text: '业界主流上下文压缩方案拆解',
+              link: '/notes/2026-12-10-context-compaction-strategies',
+            },
+            {
               text: '原生 Tool Calling 的底层原理',
               link: '/notes/2026-12-03-native-tool-calling-under-the-hood',
             },

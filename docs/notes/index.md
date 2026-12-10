@@ -8,6 +8,7 @@
 
 ## 笔记列表
 
+- [2026-12-10：业界主流的 Agent 上下文压缩（Compaction）方案拆解](/notes/2026-12-10-context-compaction-strategies)
 - [2026-12-03：原生 Tool Calling 的底层原理：为什么它和手工拼 Prompt 不一样？](/notes/2026-12-03-native-tool-calling-under-the-hood)
 - [2026-12-02：LLM 客户端 SDK vs Agent SDK，以及 OpenAI 与 Anthropic 协议差异](/notes/2026-12-02-llm-sdk-vs-agent-sdk)
 
