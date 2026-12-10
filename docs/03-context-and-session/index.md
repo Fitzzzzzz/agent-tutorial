@@ -83,7 +83,7 @@ flowchart TD
   end
 ```
 
-## 四大核心工程设计
+## 五大核心工程设计
 
 ### 1. 为什么用 JSONL（追加日志）存会话，而不是覆盖写单个 JSON？
 
@@ -129,9 +129,41 @@ Stage 02 直接从头截取前 8000 字符，但在工程排查里有一个大�
 
 <<< @/../stages/03-session-context/tools.ts#head-tail-truncate
 
-### 3. Token 预算监控与「安全切分」压缩（避坑核心！）
+### 3. Token 预算监控
 
-做上下文压缩时，新手最容易踩的致命 Bug 是**按固定消息条数一刀切**（例如直接 `messages.slice(-4)`），这会把 `assistant(tool_calls)` 与它配对的 `role: "tool"` 活生生切开：
+想要在撑爆 Context Window 之前主动治理，必须先能**看见当前的上下文水位**。Stage 03 采用“本地估算 + 服务端实测”双轨观测：
+
+- **调用前本地预警（零依赖估算）**：每次调用 LLM 前，按中英文字符比例估算当前 `messages` 的 Token 占用（中文约 `0.75 token/char`，ASCII/代码约 `0.25 token/char`，再加每条消息约 4 token 的角色开销）。一旦达到预算上限的 `80%`（`CONTEXT_MAX_TOKENS * 0.8`），立即触发压缩。
+- **调用后服务端实测（精准观测）**：请求 API 时传入 `stream_options: { include_usage: true }`，从最后一个流式 chunk 拿到模型服务端返回的真实 `prompt_tokens`、`completion_tokens` 以及 `cached_tokens`，通过 `/status` 随时核对估算偏差与 Prompt Cache 命中率。
+
+<<< @/../stages/03-session-context/context.ts#token-budget
+
+### 4. 上下文压缩（Compaction）与安全切分
+
+#### 我们如何实现压缩？
+
+Stage 03 采用的是当前工业界（Claude Code、Codex CLI、Cursor、OpenHands 等）最主流的上下文压缩范式——**「滑动窗口（Sliding Window）+ LLM 结构化交接摘要（Structured Compaction）」**，完整执行分 4 步：
+
+```text
+压缩前：[0] System Prompt | [1..splitIdx-1] 早期历史 (oldSlice)          | [splitIdx..] 最近 N 轮 (keptMessages)
+                                           │
+                                           ▼  ① 渲染为紧凑 transcript
+                                              ② 调用 LLM 按 4 段交接模板提炼关键事实
+                                              ③ 打包为 [早期对话上下文摘要] 文本块
+                                           │
+压缩后：[0] System Prompt | [1] 1 条结构化交接摘要 (Summary Block)        | [2..] 最近 N 轮 (keptMessages 原样保留)
+```
+
+1. **找安全切分点（`findSafeSplitIndex`）**：保护 `messages[0]` 静态 System Prompt 与最近 `keepRecentUserTurns`（默认 2 轮）的完整热区对话，把中间较早的 `oldSlice` 切出来待压缩。
+2. **转写早期历史（`transcript`）**：将 `oldSlice` 中的对话、工具调用意图及输出渲染成紧凑纯文本（单条内容上限 1200 字符），避免把巨型工具日志原样喂进摘要请求。
+3. **LLM 提炼结构化交接单**：用专门的压缩 System Prompt 调用一次模型，要求按固定 4 段结构输出——`1. 用户目标与约束`、`2. 已确认的关键事实（文件/符号/命令结果）`、`3. 已完成事项与当前结论`、`4. 未完成或待跟进问题`。
+4. **数组重组 + 写入检查点**：将内存中的 `messages` 替换为 `[systemMsg, summaryBlock, ...keptMessages]`，并把一条 `type: "compaction"` 记录追加到 JSONL 磁盘日志（原始历史永不删除）。
+
+> **延伸阅读**：这里实现的是工业界主流范式的最小闭环版；如果想了解生产级 Agent 完整的 **4 级上下文治理漏斗**（包括零成本的 Tool Result Clearing、增量防失真摘要、复用 KV Cache 做压缩等进阶手段），详见学习笔记：[业界主流的 Agent 上下文压缩（Compaction）方案拆解](/notes/2026-12-10-context-compaction-strategies)。
+
+#### 避坑核心：为什么不能直接 `messages.slice(-N)`？
+
+做上下文压缩时，新手最容易踩的致命 Bug 是**按固定消息条数一刀切**，这会把 `assistant(tool_calls)` 与它配对的 `role: "tool"` 活生生切开：
 
 ```text
 messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(call_1)  [6]asst2  [7]user3
@@ -144,13 +176,11 @@ messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(
      [1..2] 压缩成摘要，[3..7] 完整保留，每组 tool_calls / tool 天然成对！
 ```
 
-另外，我们在估算 Token 做预警的同时，请求 API 时通过 `stream_options: { include_usage: true }` 拿回服务端真实消耗的 `prompt_tokens` 和 `cached_tokens` 供 `/status` 观测：
-
-<<< @/../stages/03-session-context/context.ts#token-budget
+安全切分与结构化压缩实现：
 
 <<< @/../stages/03-session-context/context.ts#safe-compaction
 
-### 4. Prompt Cache 友好设计
+### 5. Prompt Cache 友好设计
 
 大模型的 KV Cache（Prompt Caching）基于**前缀完全匹配**生效：
 
