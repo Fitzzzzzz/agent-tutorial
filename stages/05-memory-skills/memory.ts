@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -72,7 +73,7 @@ function scoreEntry(entry: MemoryEntry, rawQuery: string, tokens: string[]): num
 
   if (queryLower.length >= 2) {
     if (titleLower.includes(queryLower)) score += 6;
-    if (tagsLower.some((t) => t === queryLower || t.includes(queryLower))) score += 5;
+    if (tagsLower.some((t) => t.includes(queryLower))) score += 5;
     if (contentLower.includes(queryLower)) score += 2;
   }
 
@@ -129,7 +130,7 @@ function renderMarkdownView(entries: MemoryEntry[]): string {
     for (const e of group) {
       const tagText = e.tags.length > 0 ? ` \`${e.tags.join('`, `')}\`` : '';
       lines.push(`- **${e.title}** (${e.id})${tagText}`);
-      lines.push(`  - ${e.content.replace(/\n+/g, '\n  - ')}`);
+      lines.push(`  - ${e.content.replace(/\r?\n+/g, '\n  - ')}`);
       lines.push(`  - _updated: ${e.updatedAt}_`);
     }
     lines.push('');
@@ -141,10 +142,31 @@ function renderMarkdownView(entries: MemoryEntry[]): string {
 export class FileMemoryStore {
   private readonly jsonPath: string;
   private readonly mdPath: string;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(public readonly memoryDir: string) {
     this.jsonPath = path.join(memoryDir, 'memories.json');
     this.mdPath = path.join(memoryDir, 'MEMORY.md');
+  }
+
+  private withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(fn, fn);
+    this.writeQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async atomicWrite(filePath: string, data: string): Promise<void> {
+    const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    try {
+      await fs.writeFile(tmpPath, data, 'utf-8');
+      await fs.rename(tmpPath, filePath);
+    } catch (err) {
+      await fs.unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
   }
 
   private async readAll(): Promise<MemoryEntry[]> {
@@ -161,14 +183,9 @@ export class FileMemoryStore {
   private async writeAll(entries: MemoryEntry[]): Promise<void> {
     await fs.mkdir(this.memoryDir, { recursive: true });
     // 原子写入 JSON 真相源，避免进程异常写坏记忆文件
-    const tmpJson = `${this.jsonPath}.tmp-${process.pid}-${Date.now()}`;
-    await fs.writeFile(tmpJson, `${JSON.stringify(entries, null, 2)}\n`, 'utf-8');
-    await fs.rename(tmpJson, this.jsonPath);
-
+    await this.atomicWrite(this.jsonPath, `${JSON.stringify(entries, null, 2)}\n`);
     // 同步渲染人类可读的 MEMORY.md 视图
-    const tmpMd = `${this.mdPath}.tmp-${process.pid}-${Date.now()}`;
-    await fs.writeFile(tmpMd, renderMarkdownView(entries), 'utf-8');
-    await fs.rename(tmpMd, this.mdPath);
+    await this.atomicWrite(this.mdPath, renderMarkdownView(entries));
   }
 
   async list(): Promise<MemoryEntry[]> {
@@ -177,65 +194,78 @@ export class FileMemoryStore {
   }
 
   async save(input: SaveMemoryInput): Promise<{ entry: MemoryEntry; updated: boolean }> {
-    const entries = await this.readAll();
     const title = input.title.trim();
     const content = input.content.trim();
-    const tags = normalizeTags(input.tags);
-    const now = new Date().toISOString();
-
-    const existing = entries.find((e) => e.title.toLowerCase() === title.toLowerCase());
-    if (existing) {
-      existing.title = title;
-      existing.content = content;
-      existing.category = input.category;
-      existing.tags = tags;
-      existing.updatedAt = now;
-      await this.writeAll(entries);
-      return { entry: existing, updated: true };
+    if (!title) {
+      throw new Error('Memory title must not be empty');
+    }
+    if (!content) {
+      throw new Error('Memory content must not be empty');
     }
 
-    const entry: MemoryEntry = {
-      id: nextMemoryId(entries),
-      category: input.category,
-      title,
-      content,
-      tags,
-      createdAt: now,
-      updatedAt: now,
-    };
-    entries.push(entry);
-    await this.writeAll(entries);
-    return { entry, updated: false };
+    return this.withWriteLock(async () => {
+      const entries = await this.readAll();
+      const tags = normalizeTags(input.tags);
+      const now = new Date().toISOString();
+
+      const existing = entries.find((e) => e.title.toLowerCase() === title.toLowerCase());
+      if (existing) {
+        existing.title = title;
+        existing.content = content;
+        existing.category = input.category;
+        existing.tags = tags;
+        existing.updatedAt = now;
+        await this.writeAll(entries);
+        return { entry: existing, updated: true };
+      }
+
+      const entry: MemoryEntry = {
+        id: nextMemoryId(entries),
+        category: input.category,
+        title,
+        content,
+        tags,
+        createdAt: now,
+        updatedAt: now,
+      };
+      entries.push(entry);
+      await this.writeAll(entries);
+      return { entry, updated: false };
+    });
   }
 
   async delete(id: string): Promise<boolean> {
-    const entries = await this.readAll();
-    const filtered = entries.filter((e) => e.id !== id.trim());
-    if (filtered.length === entries.length) return false;
-    await this.writeAll(filtered);
-    return true;
+    return this.withWriteLock(async () => {
+      const entries = await this.readAll();
+      const filtered = entries.filter((e) => e.id !== id.trim());
+      if (filtered.length === entries.length) return false;
+      await this.writeAll(filtered);
+      return true;
+    });
   }
 
   async search(
     query: string,
     options?: { category?: MemoryCategory; limit?: number },
   ): Promise<MemorySearchResult[]> {
-    const limit = Math.max(1, Math.min(options?.limit ?? 5, 20));
+    const rawLimit = Number.isFinite(options?.limit) ? Math.floor(options!.limit!) : 5;
+    const limit = Math.max(1, Math.min(rawLimit, 20));
     let entries = await this.readAll();
     if (options?.category) {
       entries = entries.filter((e) => e.category === options.category);
     }
 
-    const tokens = tokenizeQuery(query);
-    if (tokens.length === 0) {
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery) {
       return entries
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, limit)
         .map((entry) => ({ entry, score: 1 }));
     }
 
+    const tokens = tokenizeQuery(trimmedQuery);
     return entries
-      .map((entry) => ({ entry, score: scoreEntry(entry, query, tokens) }))
+      .map((entry) => ({ entry, score: scoreEntry(entry, trimmedQuery, tokens) }))
       .filter((item) => item.score > 0)
       .sort(
         (a, b) =>

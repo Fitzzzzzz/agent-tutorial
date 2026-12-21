@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { FileMemoryStore } from './memory.js';
+import { FileMemoryStore, tokenizeQuery } from './memory.js';
 
 describe('FileMemoryStore', () => {
   let memoryDir: string;
@@ -130,5 +130,83 @@ describe('FileMemoryStore', () => {
     const prompt = await store.buildIndexPrompt();
     assert.match(prompt, /\[mem-001\] \(decision\) 安全审批原则 \[hitl, safety\]/);
     assert.doesNotMatch(prompt, /VERY_LONG_SECRET_BODY_SHOULD_NOT_BE_IN_INDEX/);
+  });
+
+  it('serializes concurrent save calls without losing updates or colliding IDs', async () => {
+    const store = new FileMemoryStore(memoryDir);
+    const [first, second] = await Promise.all([
+      store.save({
+        title: 'Concurrent Entry A',
+        content: 'First concurrent write',
+        category: 'fact',
+        tags: ['concurrency'],
+      }),
+      store.save({
+        title: 'Concurrent Entry B',
+        content: 'Second concurrent write',
+        category: 'fact',
+        tags: ['concurrency'],
+      }),
+    ]);
+
+    assert.notEqual(first.entry.id, second.entry.id);
+    assert.deepEqual([first.entry.id, second.entry.id].sort(), ['mem-001', 'mem-002']);
+
+    const entries = await store.list();
+    assert.equal(entries.length, 2);
+    assert.deepEqual(entries.map((e) => e.title).sort(), [
+      'Concurrent Entry A',
+      'Concurrent Entry B',
+    ]);
+  });
+
+  it('handles punctuation-only, non-matching, and invalid-limit queries safely', async () => {
+    const store = new FileMemoryStore(memoryDir);
+    await store.save({
+      title: '数据库连接超时配置',
+      content: '生产环境 PostgreSQL 连接池默认 timeout 为 5000ms。',
+      category: 'project',
+      tags: ['postgres', 'timeout'],
+    });
+
+    assert.deepEqual(await store.search('???'), []);
+    assert.deepEqual(await store.search('nonexistent'), []);
+
+    const nanLimitHits = await store.search('timeout', { limit: Number.NaN });
+    assert.equal(nanLimitHits.length, 1);
+    assert.equal(nanLimitHits[0].entry.title, '数据库连接超时配置');
+  });
+
+  it('rejects empty title or content on save', async () => {
+    const store = new FileMemoryStore(memoryDir);
+    await assert.rejects(
+      store.save({ title: '   ', content: 'Valid content', category: 'fact' }),
+      /title/i,
+    );
+    await assert.rejects(
+      store.save({ title: 'Valid title', content: '  \n\t ', category: 'fact' }),
+      /content/i,
+    );
+  });
+
+  it('handles empty store list and buildIndexPrompt gracefully', async () => {
+    const store = new FileMemoryStore(memoryDir);
+    assert.deepEqual(await store.list(), []);
+    const prompt = await store.buildIndexPrompt();
+    assert.match(prompt, /暂无已保存的长期记忆/);
+  });
+});
+
+describe('tokenizeQuery', () => {
+  it('tokenizes empty, single CJK char, mixed CJK+ASCII, and punctuation-only strings', () => {
+    assert.deepEqual(tokenizeQuery('   '), []);
+    assert.deepEqual(tokenizeQuery('猫'), ['猫']);
+    assert.deepEqual(tokenizeQuery('??? !!!'), []);
+    assert.deepEqual(tokenizeQuery('数据库 Timeout_v2 配置').sort(), [
+      '据库',
+      '数据',
+      '配置',
+      'timeout_v2',
+    ].sort());
   });
 });
