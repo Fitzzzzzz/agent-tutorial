@@ -130,9 +130,14 @@ function handleToolCall(
 
   if (name === 'estimate_cost') {
     const modelName = typeof args.model === 'string' ? args.model.trim().toLowerCase() : '';
-    const inputTokens = Number(args.inputTokens);
-    const outputTokens = Number(args.outputTokens);
-    const callsPerDay = args.callsPerDay === undefined ? 1 : Number(args.callsPerDay);
+    const inputTokens = typeof args.inputTokens === 'number' ? args.inputTokens : Number.NaN;
+    const outputTokens = typeof args.outputTokens === 'number' ? args.outputTokens : Number.NaN;
+    const callsPerDay =
+      args.callsPerDay === undefined
+        ? 1
+        : typeof args.callsPerDay === 'number'
+          ? args.callsPerDay
+          : Number.NaN;
 
     const pricing = MODEL_PRICING_PER_1M[modelName];
     if (!pricing) {
@@ -184,18 +189,24 @@ function handleToolCall(
 }
 
 // #region mcp-demo-server
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EPIPE') process.exit(0);
+});
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 rl.on('line', (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
 
-  let req: JsonRpcRequest;
+  let parsed: unknown;
   try {
-    req = JSON.parse(trimmed) as JsonRpcRequest;
+    parsed = JSON.parse(trimmed);
   } catch {
     return;
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  const req = parsed as JsonRpcRequest;
 
   // Notification（无 id）无需响应
   if (req.id === undefined) return;
@@ -222,10 +233,13 @@ rl.on('line', (line) => {
       break;
 
     case 'tools/call': {
-      const params = req.params ?? {};
+      const params =
+        req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+          ? req.params
+          : {};
       const toolName = typeof params.name === 'string' ? params.name : '';
       const toolArgs =
-        params.arguments && typeof params.arguments === 'object'
+        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
           ? (params.arguments as Record<string, unknown>)
           : {};
       send({

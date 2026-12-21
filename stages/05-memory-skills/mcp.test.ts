@@ -52,6 +52,15 @@ describe('McpStdioClient + demo-mcp-server', () => {
     const unknown = await client.callTool('non_existent_tool', {});
     assert.equal(unknown.isError, true);
     assert.match(unknown.text, /未知工具|Unknown tool/);
+
+    // 非数字参数不会被 Number(null) 隐式转为 0
+    const badArgs = await client.callTool('estimate_cost', {
+      model: 'gpt-4o-mini',
+      inputTokens: null,
+      outputTokens: 100,
+    });
+    assert.equal(badArgs.isError, true);
+    assert.match(badArgs.text, /非负数字/);
   });
 
   it('rejects pending calls promptly when child process exits unexpectedly', async () => {
@@ -66,15 +75,156 @@ describe('McpStdioClient + demo-mcp-server', () => {
     await assert.rejects(() => client.connect(), /退出|关闭|exited|closed/);
   });
 
-  it('enforces per-request timeout on unresponsive server', async () => {
+  it('enforces per-request timeout on unresponsive server and closes child automatically', async () => {
     const client = new McpStdioClient({
       name: 'hang-server',
       command: process.execPath,
       args: ['-e', 'setInterval(() => {}, 1000)'],
       timeoutMs: 400,
     });
-    activeClients.push(client);
 
     await assert.rejects(() => client.connect(), /超时|timeout/i);
+    assert.equal(client.info, null);
+    // connect() 失败后已自动清理子进程，再次 close() 应为无副作用空操作
+    await client.close();
+  });
+
+  it('rejects connect on ENOENT spawn error and resolves subsequent close cleanly', async () => {
+    const client = new McpStdioClient({
+      name: 'missing-binary',
+      command: '/nonexistent/binary/stage05-mcp-does-not-exist',
+      args: [],
+      timeoutMs: 3000,
+    });
+
+    await assert.rejects(() => client.connect(), /启动失败|ENOENT/i);
+    assert.equal(client.info, null);
+    await client.close();
+  });
+
+  it('strips LLM_API_KEY and sensitive *_SECRET/*_TOKEN/*_PASSWORD/*_API_KEY vars from child env', async () => {
+    const envKeysToRestore = [
+      'LLM_API_KEY',
+      'STAGE05_TEST_SECRET',
+      'STAGE05_TEST_TOKEN',
+      'STAGE05_TEST_PASSWORD',
+      'STAGE05_OTHER_API_KEY',
+      'STAGE05_SAFE_VAR',
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const k of envKeysToRestore) {
+      saved.set(k, process.env[k]);
+    }
+
+    process.env.LLM_API_KEY = 'sk-should-not-leak';
+    process.env.STAGE05_TEST_SECRET = 'super-secret';
+    process.env.STAGE05_TEST_TOKEN = 'secret-token';
+    process.env.STAGE05_TEST_PASSWORD = 'secret-password';
+    process.env.STAGE05_OTHER_API_KEY = 'other-key';
+    process.env.STAGE05_SAFE_VAR = 'visible-value';
+
+    const envProbeScript = `
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', (line) => {
+        const req = JSON.parse(line);
+        if (req.id === undefined) return;
+        if (req.method === 'initialize') {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'env-probe', version: '1.0.0' } },
+          }) + '\\n');
+        } else if (req.method === 'tools/call') {
+          const snapshot = {
+            LLM_API_KEY: process.env.LLM_API_KEY ?? null,
+            STAGE05_TEST_SECRET: process.env.STAGE05_TEST_SECRET ?? null,
+            STAGE05_TEST_TOKEN: process.env.STAGE05_TEST_TOKEN ?? null,
+            STAGE05_TEST_PASSWORD: process.env.STAGE05_TEST_PASSWORD ?? null,
+            STAGE05_OTHER_API_KEY: process.env.STAGE05_OTHER_API_KEY ?? null,
+            STAGE05_SAFE_VAR: process.env.STAGE05_SAFE_VAR ?? null,
+          };
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { content: [{ type: 'text', text: JSON.stringify(snapshot) }] },
+          }) + '\\n');
+        }
+      });
+    `;
+
+    try {
+      const client = new McpStdioClient({
+        name: 'env-probe',
+        command: process.execPath,
+        args: ['-e', envProbeScript],
+        timeoutMs: 5000,
+      });
+      activeClients.push(client);
+
+      await client.connect();
+      const res = await client.callTool('probe_env', {});
+      assert.equal(res.isError, false);
+      const snapshot = JSON.parse(res.text) as Record<string, string | null>;
+      assert.equal(snapshot.LLM_API_KEY, null);
+      assert.equal(snapshot.STAGE05_TEST_SECRET, null);
+      assert.equal(snapshot.STAGE05_TEST_TOKEN, null);
+      assert.equal(snapshot.STAGE05_TEST_PASSWORD, null);
+      assert.equal(snapshot.STAGE05_OTHER_API_KEY, null);
+      assert.equal(snapshot.STAGE05_SAFE_VAR, 'visible-value');
+    } finally {
+      for (const k of envKeysToRestore) {
+        const orig = saved.get(k);
+        if (orig === undefined) {
+          delete process.env[k];
+        } else {
+          process.env[k] = orig;
+        }
+      }
+    }
+  });
+
+  it('ignores malformed frames, null JSON, and server-initiated requests without resolving pending calls', async () => {
+    const noisyServerScript = `
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', (line) => {
+        const req = JSON.parse(line);
+        if (req.id === undefined) return;
+        // 在真实响应前发送噪声行、null JSON、数组、以及与当前 req.id 相同的服务端主动请求
+        process.stdout.write('not-json-banner\\n');
+        process.stdout.write('null\\n');
+        process.stdout.write('[]\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, method: 'ping' }) + '\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id }) + '\\n');
+        if (req.method === 'initialize') {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'noisy-server', version: '1.0.0' } },
+          }) + '\\n');
+        } else if (req.method === 'tools/list') {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { tools: [{ name: 'echo_ok', description: 'ok' }] },
+          }) + '\\n');
+        }
+      });
+    `;
+
+    const client = new McpStdioClient({
+      name: 'noisy-server',
+      command: process.execPath,
+      args: ['-e', noisyServerScript],
+      timeoutMs: 5000,
+    });
+    activeClients.push(client);
+
+    const info = await client.connect();
+    assert.equal(info.name, 'noisy-server');
+
+    const tools = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name), ['echo_ok']);
   });
 });

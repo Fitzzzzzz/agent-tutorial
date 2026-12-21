@@ -81,8 +81,18 @@ export class McpStdioClient {
       throw new Error(`MCP 客户端 "${this.options.name}" 已连接`);
     }
 
-    // 延续 Stage 04 密钥隔离原则：不向外部 MCP 子进程暴露 LLM_API_KEY
-    const { LLM_API_KEY: _secret, ...safeEnv } = process.env;
+    this.stderrLines.length = 0;
+    this.serverInfo = null;
+
+    // 延续 Stage 04 密钥隔离原则：不向外部 MCP 子进程暴露 LLM_API_KEY 及常见敏感密钥环境变量
+    const safeEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key === 'LLM_API_KEY' || /(?:API_KEY|SECRET|TOKEN|PASSWORD)$/i.test(key)) {
+        continue;
+      }
+      safeEnv[key] = value;
+    }
+
     const child = spawn(this.options.command, this.options.args ?? [], {
       cwd: this.options.cwd ?? process.cwd(),
       env: safeEnv,
@@ -107,6 +117,7 @@ export class McpStdioClient {
 
     child.on('error', (err) => {
       this.rejectAllPending(new Error(`MCP 子进程启动失败 (${this.options.name}): ${err.message}`));
+      this.cleanupHandles();
     });
 
     child.on('exit', (code, signal) => {
@@ -120,18 +131,23 @@ export class McpStdioClient {
       this.cleanupHandles();
     });
 
-    // Step 1: 发送标准 initialize 握手请求
-    const initRes = (await this.request('initialize', {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
-      clientInfo: { name: 'mini-agent-stage05', version: '0.1.0' },
-    })) as { serverInfo?: McpServerInfo };
+    try {
+      // Step 1: 发送标准 initialize 握手请求
+      const initRes = (await this.request('initialize', {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'mini-agent-stage05', version: '0.1.0' },
+      })) as { serverInfo?: McpServerInfo };
 
-    this.serverInfo = initRes?.serverInfo ?? { name: this.options.name, version: 'unknown' };
+      this.serverInfo = initRes?.serverInfo ?? { name: this.options.name, version: 'unknown' };
 
-    // Step 2: 发送 notifications/initialized 通知（无 id）
-    this.notify('notifications/initialized', {});
-    return this.serverInfo;
+      // Step 2: 发送 notifications/initialized 通知（无 id）
+      this.notify('notifications/initialized', {});
+      return this.serverInfo;
+    } catch (err) {
+      await this.close();
+      throw err;
+    }
   }
 
   async listTools(): Promise<McpToolDefinition[]> {
@@ -146,7 +162,11 @@ export class McpStdioClient {
     };
     const parts = Array.isArray(res?.content)
       ? res.content
-          .map((item) => (item.type === 'text' && typeof item.text === 'string' ? item.text : JSON.stringify(item)))
+          .map((item) =>
+            item && item.type === 'text' && typeof item.text === 'string'
+              ? item.text
+              : JSON.stringify(item),
+          )
           .filter(Boolean)
       : [];
     return {
@@ -163,19 +183,36 @@ export class McpStdioClient {
     this.cleanupHandles();
 
     await new Promise<void>((resolve) => {
-      if (child.exitCode !== null || child.killed) {
+      if (
+        child.pid === undefined ||
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        child.killed
+      ) {
         resolve();
         return;
       }
+
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        clearTimeout(fallbackTimer);
+        resolve();
+      };
+
       const killTimer = setTimeout(() => {
-        if (child.exitCode === null) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
       }, 300);
       killTimer.unref();
 
-      child.once('exit', () => {
-        clearTimeout(killTimer);
-        resolve();
-      });
+      const fallbackTimer = setTimeout(finish, 800);
+      fallbackTimer.unref();
+
+      child.once('exit', finish);
       child.stdin.end();
       child.kill('SIGTERM');
     });
@@ -216,15 +253,27 @@ export class McpStdioClient {
     const trimmed = line.trim();
     if (!trimmed) return;
 
-    let msg: { id?: number; result?: unknown; error?: { code?: number; message?: string } };
+    let parsed: unknown;
     try {
-      msg = JSON.parse(trimmed);
+      parsed = JSON.parse(trimmed);
     } catch {
       // 忽略非 JSON 噪声行
       return;
     }
 
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const msg = parsed as {
+      id?: unknown;
+      method?: unknown;
+      result?: unknown;
+      error?: { code?: number; message?: string };
+    };
+
+    // 忽略服务端主动发起的请求或通知（含 method 字段），避免误匹配客户端请求 id
+    if (typeof msg.method === 'string') return;
     if (typeof msg.id !== 'number') return;
+    if (!('result' in msg) && !('error' in msg)) return;
+
     const entry = this.pending.get(msg.id);
     if (!entry) return;
 
@@ -252,6 +301,7 @@ export class McpStdioClient {
     this.rl?.close();
     this.rl = null;
     this.child = null;
+    this.serverInfo = null;
   }
 }
 // #endregion mcp-client
