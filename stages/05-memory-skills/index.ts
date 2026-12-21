@@ -197,6 +197,9 @@ function buildUnifiedTools(
     },
     execute: async (args) => {
       const query = typeof args.query === 'string' ? args.query : '';
+      if (args.category !== undefined && !isValidCategory(args.category)) {
+        return `Error: 参数 category 必须是 ${MEMORY_CATEGORIES.join(' / ')} 之一`;
+      }
       const category = isValidCategory(args.category) ? args.category : undefined;
       const limit =
         typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 5;
@@ -260,10 +263,11 @@ function buildUnifiedTools(
     },
   });
 
-  // 3) 动态桥接 MCP 远端工具（命名空间 mcp_<server>__<tool>）
+  // 3) 动态桥接 MCP 远端工具（命名空间 mcp_<server>__<tool>，并清洗为 OpenAI 兼容函数名）
   if (mcpClient) {
     for (const remote of mcpTools) {
-      const namespaced = `mcp_${mcpClient.name}__${remote.name}`;
+      const safeRemote = remote.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const namespaced = `mcp_${mcpClient.name}__${safeRemote}`.slice(0, 64);
       tools.set(namespaced, {
         name: namespaced,
         source: 'mcp',
@@ -471,6 +475,16 @@ async function main() {
   let mcpTools: McpToolDefinition[] = [];
   let rl: readline.Interface | null = null;
 
+  let shuttingDown = false;
+  const handleSignal = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    rl?.close();
+    void mcpClient?.close().finally(() => process.exit(0));
+  };
+  process.once('SIGINT', handleSignal);
+  process.once('SIGTERM', handleSignal);
+
   try {
     if (!opts.noMcp) {
       const cmdSpec = opts.mcpCmd
@@ -551,8 +565,10 @@ async function main() {
           console.log('  MCP 服务: (未启用)\n');
         } else {
           console.log(`  MCP 服务: ${mcpClient.info.name}@${mcpClient.info.version}`);
-          for (const t of mcpTools) {
-            console.log(`  - mcp_${mcpClient.name}__${t.name}: ${t.description ?? ''}`);
+          for (const t of tools.values()) {
+            if (t.source === 'mcp') {
+              console.log(`  - ${t.name}: ${t.description}`);
+            }
           }
           console.log();
         }
@@ -571,6 +587,8 @@ async function main() {
       console.log();
     }
   } finally {
+    process.off('SIGINT', handleSignal);
+    process.off('SIGTERM', handleSignal);
     rl?.close();
     await mcpClient?.close();
   }

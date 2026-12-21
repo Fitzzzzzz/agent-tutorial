@@ -13,6 +13,7 @@ docs/.vitepress/cache/
 # Runtime logs & local sessions
 *.log
 .sessions/
+.memory/
 .traces/
 
 # Local agent harness skills
