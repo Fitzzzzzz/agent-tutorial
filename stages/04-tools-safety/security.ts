@@ -46,7 +46,8 @@ async function resolveRealTargetPath(targetPath: string): Promise<string> {
           throw new Error(`符号链接层级过深或存在循环："${targetPath}"`);
         }
         const linkTarget = await fs.readlink(probe);
-        probe = path.resolve(path.dirname(probe), linkTarget);
+        const realParent = await fs.realpath(path.dirname(probe));
+        probe = path.resolve(realParent, linkTarget);
         continue;
       }
 
@@ -106,7 +107,7 @@ const DANGEROUS_COMMAND_RULES: DenyRule[] = [
   {
     id: 'deny-privilege-or-disk',
     description: '禁止提权或底层磁盘/权限破坏命令 (sudo / mkfs / dd / chmod 777 / chown -R)',
-    pattern: /\b(?:sudo\b|mkfs(?:\.[a-z0-9]+)?\b|dd\s+if=|chmod\s+777\b|chown\s+-[a-zA-Z]*R\b)/i,
+    pattern: /\b(?:sudo\b|mkfs(?:\.[a-z0-9]+)?\b|dd\s+if=|chmod\s+(?:-[a-zA-Z]+\s+)*777\b|chown\s+-[a-zA-Z]*R\b)/i,
   },
   {
     id: 'deny-pipe-to-shell',
