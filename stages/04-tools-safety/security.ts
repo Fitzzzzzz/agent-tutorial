@@ -20,10 +20,13 @@ function isWithinRoot(root: string, target: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
+const MAX_SYMLINK_HOPS = 40;
+
 async function resolveRealTargetPath(targetPath: string): Promise<string> {
-  // 逐级向上寻找最近的已存在祖先路径，防止新建嵌套路径或符号链接逃逸
+  // 逐级向上寻找最近的已存在祖先路径，防止新建嵌套路径或悬空符号链接逃逸
   let probe = targetPath;
   const pendingSegments: string[] = [];
+  let symlinkHops = 0;
 
   while (true) {
     try {
@@ -34,8 +37,25 @@ async function resolveRealTargetPath(targetPath: string): Promise<string> {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') throw err;
+
+      // 悬空符号链接在 fs.realpath 中同样返回 ENOENT，必须显式追踪其真实指向
+      const stat = await fs.lstat(probe).catch(() => null);
+      if (stat?.isSymbolicLink()) {
+        symlinkHops += 1;
+        if (symlinkHops > MAX_SYMLINK_HOPS) {
+          throw new Error(`符号链接层级过深或存在循环："${targetPath}"`);
+        }
+        const linkTarget = await fs.readlink(probe);
+        probe = path.resolve(path.dirname(probe), linkTarget);
+        continue;
+      }
+
       const parent = path.dirname(probe);
-      if (parent === probe) return targetPath;
+      if (parent === probe) {
+        return pendingSegments.length > 0
+          ? path.join(probe, ...pendingSegments.reverse())
+          : probe;
+      }
       pendingSegments.push(path.basename(probe));
       probe = parent;
     }
@@ -81,7 +101,7 @@ const DANGEROUS_COMMAND_RULES: DenyRule[] = [
   {
     id: 'deny-rm-rf',
     description: '禁止执行递归强制删除命令 (rm -rf)',
-    pattern: /\brm\b(?=[^\n;|&]*(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|\s-r\b[^\n;|&]*\s-f\b|\s-f\b[^\n;|&]*\s-r\b|--recursive[^\n;|&]*--force|--force[^\n;|&]*--recursive))/i,
+    pattern: /\brm\b(?=[^\n;|&]*\s(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b)(?=[^\n;|&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b)/i,
   },
   {
     id: 'deny-privilege-or-disk',
@@ -106,14 +126,15 @@ function checkSensitivePath(workspaceRoot: string, rawPath: string): PolicyDecis
   const segments = rel.split(path.sep).filter(Boolean);
 
   for (const seg of segments) {
-    if (seg === '.git') {
+    const lower = seg.toLowerCase();
+    if (lower === '.git') {
       return {
         action: 'deny',
         rule: 'deny-git-internal',
         reason: `敏感路径拦截：禁止访问 .git 内部元数据 ("${rawPath}")`,
       };
     }
-    if (seg === '.env' || (seg.startsWith('.env.') && seg !== '.env.example')) {
+    if (lower === '.env' || (lower.startsWith('.env.') && lower !== '.env.example')) {
       return {
         action: 'deny',
         rule: 'deny-env-secret',
