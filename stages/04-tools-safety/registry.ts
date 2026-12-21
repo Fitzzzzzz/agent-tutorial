@@ -7,7 +7,9 @@ export interface ToolContext {
   workspaceRoot: string;
 }
 
-export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {
+export interface ToolDefinition<
+  TSchema extends z.ZodType<Record<string, unknown>> = z.ZodType<Record<string, unknown>>,
+> {
   name: string;
   description: string;
   parameters: TSchema;
@@ -19,7 +21,7 @@ export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {
  * 强类型工具定义工厂：
  * 通过单一 Schema 同步产出运行时参数校验、编译期参数类型推导与传给 LLM 的 JSON Schema。
  */
-export function defineTool<TSchema extends z.ZodType>(
+export function defineTool<TSchema extends z.ZodType<Record<string, unknown>>>(
   def: ToolDefinition<TSchema>,
 ): ToolDefinition<TSchema> {
   return def;
@@ -58,21 +60,23 @@ export interface ToolExecutionResult {
 
 // #region tool-pipeline
 export class ToolRegistry {
-  private readonly tools = new Map<string, ToolDefinition<z.ZodType>>();
+  private readonly tools = new Map<string, ToolDefinition<z.ZodType<Record<string, unknown>>>>();
 
   constructor(
     private readonly policy: PolicyEngine,
     private readonly context: ToolContext,
   ) {}
 
-  register<TSchema extends z.ZodType>(tool: ToolDefinition<TSchema>): void {
+  register<TSchema extends z.ZodType<Record<string, unknown>>>(
+    tool: ToolDefinition<TSchema>,
+  ): void {
     if (this.tools.has(tool.name)) {
       throw new Error(`重复注册工具: ${tool.name}`);
     }
-    this.tools.set(tool.name, tool as unknown as ToolDefinition<z.ZodType>);
+    this.tools.set(tool.name, tool as unknown as ToolDefinition<z.ZodType<Record<string, unknown>>>);
   }
 
-  list(): ToolDefinition<z.ZodType>[] {
+  list(): ToolDefinition<z.ZodType<Record<string, unknown>>>[] {
     return Array.from(this.tools.values());
   }
 
@@ -129,7 +133,7 @@ export class ToolRegistry {
       };
     }
 
-    const validatedArgs = parsed.data as Record<string, unknown>;
+    const validatedArgs = parsed.data;
 
     // Step 2: 安全策略引擎判定 (auto / ask / deny)
     const decision = this.policy.evaluate(tool.name, tool.defaultPermission, validatedArgs);
@@ -146,15 +150,26 @@ export class ToolRegistry {
       if (!onApproval) {
         return {
           status: 'user_denied',
+          policyReason: decision.reason,
           output: `Denied: 工具 "${tool.name}" 需要人工审批，但当前未配置审批处理器（默认拒绝）。`,
         };
       }
 
-      const approval = await onApproval({
-        toolName: tool.name,
-        args: validatedArgs,
-        reason: decision.reason,
-      });
+      let approval: ApprovalDecision;
+      try {
+        approval = await onApproval({
+          toolName: tool.name,
+          args: validatedArgs,
+          reason: decision.reason,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          status: 'user_denied',
+          policyReason: decision.reason,
+          output: `Denied: 审批处理器异常（${msg}），已按默认拒绝处理。`,
+        };
+      }
 
       if (approval.decision === 'deny') {
         const suffix = approval.reason ? ` 原因：${approval.reason}` : '';
