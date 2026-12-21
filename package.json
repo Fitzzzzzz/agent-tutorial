@@ -13,6 +13,8 @@
     "stage:03": "tsx stages/03-session-context/index.ts",
     "stage:04": "tsx stages/04-tools-safety/index.ts",
     "test:stage04": "tsx --test stages/04-tools-safety/*.test.ts",
+    "stage:05": "tsx stages/05-memory-skills/index.ts",
+    "test:stage05": "tsx --test stages/05-memory-skills/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
