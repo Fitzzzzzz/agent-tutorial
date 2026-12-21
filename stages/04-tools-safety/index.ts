@@ -32,11 +32,38 @@ const SYSTEM_PROMPT = [
 
 function parseWorkspaceArg(argv: string[]): string {
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--workspace' && argv[i + 1]) {
-      return path.resolve(argv[i + 1]);
+    const arg = argv[i];
+    if (arg === '--workspace') {
+      const next = argv[i + 1];
+      if (!next || !next.trim()) {
+        throw new Error('参数 --workspace 缺少目录路径，用法：--workspace <dir> 或 --workspace=<dir>');
+      }
+      return path.resolve(next);
+    }
+    if (arg.startsWith('--workspace=')) {
+      const val = arg.slice('--workspace='.length);
+      if (!val.trim()) {
+        throw new Error('参数 --workspace= 缺少目录路径，用法：--workspace <dir> 或 --workspace=<dir>');
+      }
+      return path.resolve(val);
     }
   }
   return process.cwd();
+}
+
+async function resolveWorkspaceDir(rawWorkspace: string): Promise<string> {
+  let workspaceRoot: string;
+  try {
+    workspaceRoot = await fs.realpath(rawWorkspace);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`无法访问工作区路径 "${rawWorkspace}"：${msg}`);
+  }
+  const stat = await fs.stat(workspaceRoot);
+  if (!stat.isDirectory()) {
+    throw new Error(`工作区路径 "${workspaceRoot}" 不是目录，请指定一个有效目录。`);
+  }
+  return workspaceRoot;
 }
 
 function formatArgsForApproval(req: ApprovalRequest): string {
@@ -84,9 +111,9 @@ function createCliApprovalHandler(rl: readline.Interface): ApprovalHandler {
       return { decision: 'allow_session' };
     }
 
-    // Fail-Closed：空输入或其他未知输入一律视为拒绝；支持 "n 不要改原文件" 透传理由给模型
-    const reason = lower.startsWith('n ')
-      ? answer.slice(2).trim()
+    // Fail-Closed：空输入或其他未知输入一律视为拒绝；支持 "n 不要改原文件" / "no reason" 透传理由给模型
+    const reason = /^(?:n|no)\s+/i.test(answer)
+      ? answer.replace(/^(?:n|no)\s+/i, '').trim()
       : lower === 'n' || lower === 'no' || lower === ''
         ? undefined
         : answer;
@@ -178,7 +205,10 @@ async function runAgentTurn(
 
     for (const tc of toolCalls) {
       const { name, arguments: rawArgs } = tc.function;
-      console.log(`  [Step ${step} Tool] ${name}(${rawArgs})`);
+      const compactArgs = rawArgs.replace(/\s+/g, ' ');
+      const argsPreview =
+        compactArgs.length > 200 ? `${compactArgs.slice(0, 200)}...` : compactArgs;
+      console.log(`  [Step ${step} Tool] ${name}(${argsPreview})`);
 
       const result = await registry.execute(name, rawArgs, onApproval);
 
@@ -186,9 +216,10 @@ async function runAgentTurn(
         console.log(`  [Policy] 已阻断：${result.policyReason}`);
       }
 
-      const preview = result.output.replace(/\s+/g, ' ').slice(0, 140);
+      const normalized = result.output.replace(/\s+/g, ' ');
+      const preview = normalized.slice(0, 140);
       console.log(
-        `  [Step ${step} Result] ${preview}${result.output.length > 140 ? '...' : ''}`,
+        `  [Step ${step} Result] ${preview}${normalized.length > 140 ? '...' : ''}`,
       );
 
       messages.push({
@@ -205,7 +236,7 @@ async function runAgentTurn(
 
 async function main() {
   const rawWorkspace = parseWorkspaceArg(process.argv.slice(2));
-  const workspaceRoot = await fs.realpath(rawWorkspace);
+  const workspaceRoot = await resolveWorkspaceDir(rawWorkspace);
 
   const policy = new PolicyEngine(workspaceRoot);
   const registry = createDefaultRegistry(policy, workspaceRoot);
@@ -261,8 +292,15 @@ async function main() {
         continue;
       }
 
+      const prevLen = messages.length;
       messages.push({ role: 'user', content: userInput });
-      await runAgentTurn(messages, registry, onApproval);
+      try {
+        await runAgentTurn(messages, registry, onApproval);
+      } catch (err) {
+        messages.length = prevLen;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`\n[Error] 本轮执行失败：${msg}（已回滚本轮消息，可重试）`);
+      }
       console.log();
     }
   } finally {
@@ -271,6 +309,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('运行失败:', err);
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(`运行失败: ${msg}`);
   process.exit(1);
 });
