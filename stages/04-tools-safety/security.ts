@@ -17,7 +17,7 @@ export interface SafePathResult {
 // #region safe-path
 function isWithinRoot(root: string, target: string): boolean {
   const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 async function resolveRealTargetPath(targetPath: string): Promise<string> {
@@ -86,7 +86,7 @@ const DANGEROUS_COMMAND_RULES: DenyRule[] = [
   {
     id: 'deny-privilege-or-disk',
     description: '禁止提权或底层磁盘/权限破坏命令 (sudo / mkfs / dd / chmod 777 / chown -R)',
-    pattern: /\b(?:sudo|mkfs(?:\.[a-z0-9]+)?|dd\s+if=|chmod\s+777\b|chown\s+-[a-zA-Z]*R)\b/i,
+    pattern: /\b(?:sudo\b|mkfs(?:\.[a-z0-9]+)?\b|dd\s+if=|chmod\s+777\b|chown\s+-[a-zA-Z]*R\b)/i,
   },
   {
     id: 'deny-pipe-to-shell',
@@ -96,7 +96,7 @@ const DANGEROUS_COMMAND_RULES: DenyRule[] = [
   {
     id: 'deny-git-destructive',
     description: '禁止高危 Git 历史覆盖命令 (git push --force / git reset --hard)',
-    pattern: /\bgit\s+(?:push\b[^\n;|&]*(?:--force\b|-f\b)|reset\s+--hard\b)/i,
+    pattern: /\bgit\s+(?:push\b[^\n;|&]*\s(?:--force\b|-f\b)|reset\s+--hard\b)/i,
   },
 ];
 
