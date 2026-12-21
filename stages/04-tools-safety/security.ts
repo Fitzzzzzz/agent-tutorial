@@ -120,7 +120,7 @@ const DANGEROUS_COMMAND_RULES: DenyRule[] = [
   },
 ];
 
-function checkSensitivePath(workspaceRoot: string, rawPath: string): PolicyDecision | null {
+export function checkSensitivePath(workspaceRoot: string, rawPath: string): PolicyDecision | null {
   const normalized = path.resolve(workspaceRoot, rawPath);
   const rel = path.relative(workspaceRoot, normalized);
   const segments = rel.split(path.sep).filter(Boolean);
