@@ -153,4 +153,43 @@ describe('runAgentLoop', () => {
     assert.equal(res.status, 'max_steps');
     assert.equal(res.steps, 2);
   });
+
+  it('hides tools on the final step when forceFinalSynthesis is enabled', async () => {
+    const tools = new Map<string, AgentTool>([
+      [
+        'noop',
+        {
+          name: 'noop',
+          description: 'noop',
+          parameters: { type: 'object', properties: {} },
+          execute: async () => 'fact-1',
+        },
+      ],
+    ]);
+
+    const seenToolCounts: number[] = [];
+    const llmCall: LlmCallFn = async (_msgs, offeredTools) => {
+      seenToolCounts.push(offeredTools.length);
+      if (offeredTools.length > 0) {
+        return {
+          content: '',
+          toolCalls: [{ id: 't1', type: 'function', function: { name: 'noop', arguments: '{}' } }],
+        };
+      }
+      return { content: 'final synthesized summary', toolCalls: [] };
+    };
+
+    const res = await runAgentLoop({
+      messages: [{ role: 'user', content: 'summarize' }],
+      tools,
+      workspaceRoot: process.cwd(),
+      llmCall,
+      maxSteps: 2,
+      forceFinalSynthesis: true,
+    });
+
+    assert.deepEqual(seenToolCounts, [1, 0]);
+    assert.equal(res.status, 'completed');
+    assert.equal(res.content, 'final synthesized summary');
+  });
 });

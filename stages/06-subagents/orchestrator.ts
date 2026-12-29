@@ -22,7 +22,7 @@ export const SUBAGENT_ROLES: Record<SubagentRoleName, SubagentRoleSpec> = {
     defaultMaxSteps: 6,
     systemPrompt: [
       '你是只读研究子 Agent（researcher），运行在完全隔离的子上下文中。',
-      '请使用只读工具高效定位关键文件与核心实现，不要粘贴整份文件源码。',
+      '请使用只读工具高效定位关键文件与核心实现（优先前 2~3 步完成核心文件读取，切忌反复重复读同一文件），不要粘贴整份源码。',
       '最终回复只返回精炼的结构化事实结论（附关键文件路径与核心机制），控制在 300~500 字以内。',
     ].join('\n'),
   },
@@ -298,6 +298,7 @@ export class SubagentOrchestrator {
         llmCall: this.llmCall,
         maxSteps: roleSpec.defaultMaxSteps,
         maxConcurrency: this.maxConcurrency,
+        forceFinalSynthesis: true,
         signal: childSignal,
         onEvent,
       });
@@ -352,7 +353,7 @@ export class SubagentOrchestrator {
       const header = `[Subagent #${id} | role=${params.role} | depth=${params.depth} | ${result.steps} steps | ${sec}s | 内部消化 ${result.internalToolOutputChars} 字符 -> 回传 ${body.length} 字符]`;
       const summary = `${header}\n${body}`;
 
-      this.stats.totalReturnedChars += summary.length;
+      this.stats.totalReturnedChars += body.length;
       this.onLifecycle?.({
         type: 'end',
         id,
@@ -362,7 +363,7 @@ export class SubagentOrchestrator {
         steps: result.steps,
         durationMs,
         internalChars: result.internalToolOutputChars,
-        returnedChars: summary.length,
+        returnedChars: body.length,
       });
       return summary;
     } catch (err) {

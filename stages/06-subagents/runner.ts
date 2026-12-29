@@ -26,6 +26,8 @@ export interface RunAgentLoopOptions {
   llmCall: LlmCallFn;
   maxSteps: number;
   maxConcurrency?: number;
+  /** 若为 true，在最后一步（step === maxSteps）隐藏工具声明，强制模型基于已收集信息收口总结 */
+  forceFinalSynthesis?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: RunnerEvent) => void;
 }
@@ -135,6 +137,7 @@ export async function runAgentLoop(options: RunAgentLoopOptions): Promise<RunAge
     llmCall,
     maxSteps,
     maxConcurrency = 3,
+    forceFinalSynthesis = false,
     signal,
     onEvent,
   } = options;
@@ -151,9 +154,11 @@ export async function runAgentLoop(options: RunAgentLoopOptions): Promise<RunAge
     }
 
     steps = step;
+    // 若开启 forceFinalSynthesis，最后一步不再传 tools，强制模型汇总已有发现而不白白撞熔断
+    const stepTools = forceFinalSynthesis && step === maxSteps ? [] : openAITools;
     let llmRes: LlmCallResult;
     try {
-      llmRes = await llmCall(messages, openAITools, signal);
+      llmRes = await llmCall(messages, stepTools, signal);
     } catch (err) {
       if (signal?.aborted || isAbortError(err)) {
         return { status: 'aborted', content: lastContent, steps, toolCallCount, internalToolOutputChars };
