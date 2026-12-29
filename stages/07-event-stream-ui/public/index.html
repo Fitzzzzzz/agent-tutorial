@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mini Agent Studio — Stage 07</title>
+    <style>
+      :root {
+        --bg: #0f172a;
+        --panel: #111c34;
+        --card: #1e293b;
+        --border: #2c3e5e;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --ok: #34d399;
+        --warn: #fbbf24;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        height: 100vh;
+        display: grid;
+        grid-template-rows: 52px 1fr;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 20px;
+        border-bottom: 1px solid var(--border);
+        background: var(--panel);
+      }
+      header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+      header .meta { font-size: 12px; color: var(--muted); }
+      main {
+        display: grid;
+        grid-template-columns: 1.55fr 1fr;
+        min-height: 0;
+      }
+      .chat-pane, .trace-pane {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .chat-pane { border-right: 1px solid var(--border); }
+      .messages, .trace-list {
+        flex: 1;
+        overflow-y: auto;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .msg {
+        padding: 10px 14px;
+        border-radius: 10px;
+        line-height: 1.55;
+        font-size: 14px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .msg.user { background: #1d4ed8; align-self: flex-end; max-width: 82%; }
+      .msg.agent { background: var(--card); border: 1px solid var(--border); align-self: stretch; }
+      .tool-card {
+        background: #0b1324;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .tool-card summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+      .tool-card pre { margin: 6px 0 0; white-space: pre-wrap; color: var(--muted); }
+      .approval-card {
+        background: #27200e;
+        border: 1px solid var(--warn);
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 13px;
+      }
+      .approval-card .actions {
+        margin-top: 8px;
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .approval-card input {
+        flex: 1;
+        min-width: 160px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 12px;
+      }
+      button {
+        border: none;
+        border-radius: 6px;
+        padding: 7px 12px;
+        font-size: 13px;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .btn-primary { background: var(--accent); color: #0b1324; }
+      .btn-ok { background: var(--ok); color: #052e16; }
+      .btn-warn { background: var(--warn); color: #422006; }
+      .btn-danger { background: var(--danger); color: #450a0a; }
+      .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      form.composer {
+        display: flex;
+        gap: 8px;
+        padding: 12px 16px;
+        border-top: 1px solid var(--border);
+        background: var(--panel);
+      }
+      form.composer input {
+        flex: 1;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 14px;
+      }
+      .trace-header {
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 13px;
+        background: var(--panel);
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+      }
+      .metric {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      .metric .k { font-size: 11px; color: var(--muted); }
+      .metric .v { font-size: 14px; font-weight: 600; margin-top: 2px; }
+      .ev-row {
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: var(--card);
+        border-left: 3px solid var(--accent);
+        padding: 6px 10px;
+        border-radius: 4px;
+        word-break: break-word;
+      }
+      .ev-row.deny { border-left-color: var(--danger); }
+      .ev-row.approval { border-left-color: var(--warn); }
+      .ev-row.done { border-left-color: var(--ok); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Mini Agent Studio — Stage 07 (Headless SDK + SSE)</h1>
+      <span class="meta">同一条 AgentEvent 流驱动 CLI 与 Web GUI</span>
+    </header>
+    <main>
+      <section class="chat-pane">
+        <div id="messages" class="messages"></div>
+        <form id="composer" class="composer">
+          <input id="input" placeholder="输入任务，例如：列出当前目录并读取 package.json 的版本号" autocomplete="off" />
+          <button id="sendBtn" class="btn-primary" type="submit">发送</button>
+          <button id="stopBtn" class="btn-danger" type="button" disabled>停止</button>
+        </form>
+      </section>
+      <aside class="trace-pane">
+        <div class="trace-header">
+          <strong>实时 Trace 与可观测面板</strong>
+          <button id="refreshTraces" class="btn-ghost" type="button">刷新历史</button>
+        </div>
+        <div class="metrics">
+          <div class="metric"><div class="k">状态 / 步数</div><div id="mStatus" class="v">Idle</div></div>
+          <div class="metric"><div class="k">耗时</div><div id="mDuration" class="v">-</div></div>
+          <div class="metric"><div class="k">Token (in / out)</div><div id="mTokens" class="v">0 / 0</div></div>
+        </div>
+        <div id="traceList" class="trace-list"></div>
+      </aside>
+    </main>
+
+    <script>
+      const messagesEl = document.getElementById('messages');
+      const traceEl = document.getElementById('traceList');
+      const inputEl = document.getElementById('input');
+      const sendBtn = document.getElementById('sendBtn');
+      const stopBtn = document.getElementById('stopBtn');
+      const mStatus = document.getElementById('mStatus');
+      const mDuration = document.getElementById('mDuration');
+      const mTokens = document.getElementById('mTokens');
+
+      let activeAbort = null;
+      let activeBubble = null;
+
+      function appendTrace(text, cls = '') {
+        const div = document.createElement('div');
+        div.className = 'ev-row ' + cls;
+        div.textContent = text;
+        traceEl.appendChild(div);
+        traceEl.scrollTop = traceEl.scrollHeight;
+      }
+
+      function appendMessage(role, text) {
+        const div = document.createElement('div');
+        div.className = 'msg ' + role;
+        div.textContent = text;
+        messagesEl.appendChild(div);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return div;
+      }
+
+      function renderApprovalCard(ev) {
+        const card = document.createElement('div');
+        card.className = 'approval-card';
+        card.innerHTML =
+          '<div><strong>[Approval] 工具 "' + ev.name + '" 请求人工确认</strong></div>' +
+          '<div style="color:#fcd34d;margin-top:4px">' + ev.reason + '</div>' +
+          '<pre style="margin:6px 0;white-space:pre-wrap;font-size:12px">' + JSON.stringify(ev.args, null, 2) + '</pre>';
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const reasonInput = document.createElement('input');
+        reasonInput.placeholder = '拒绝理由（可选，会反馈给模型调整方案）';
+
+        const sendDecision = async (decision) => {
+          actions.querySelectorAll('button').forEach((b) => (b.disabled = true));
+          await fetch('/api/approve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              approvalId: ev.approvalId,
+              decision,
+              reason: decision === 'deny' ? reasonInput.value.trim() || undefined : undefined,
+            }),
+          });
+        };
+
+        const btnOnce = document.createElement('button');
+        btnOnce.className = 'btn-ok';
+        btnOnce.textContent = '仅本次允许';
+        btnOnce.onclick = () => sendDecision('allow_once');
+
+        const btnSess = document.createElement('button');
+        btnSess.className = 'btn-warn';
+        btnSess.textContent = '本会话始终允许';
+        btnSess.onclick = () => sendDecision('allow_session');
+
+        const btnDeny = document.createElement('button');
+        btnDeny.className = 'btn-danger';
+        btnDeny.textContent = '拒绝';
+        btnDeny.onclick = () => sendDecision('deny');
+
+        actions.append(btnOnce, btnSess, reasonInput, btnDeny);
+        card.appendChild(actions);
+        messagesEl.appendChild(card);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+
+      function handleEvent(ev) {
+        if (ev.type === 'turn_start') {
+          mStatus.textContent = 'Running';
+          mDuration.textContent = '...';
+          appendTrace('[turn_start] trace=' + ev.traceId);
+        } else if (ev.type === 'text_delta') {
+          if (!activeBubble) activeBubble = appendMessage('agent', '');
+          activeBubble.textContent += ev.delta;
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        } else if (ev.type === 'tool_call') {
+          activeBubble = null;
+          const details = document.createElement('details');
+          details.className = 'tool-card';
+          details.id = 'tc-' + ev.callId;
+          details.innerHTML =
+            '<summary>[Step ' + ev.step + ' Tool] ' + ev.name + '</summary><pre>' + ev.rawArgs + '</pre>';
+          messagesEl.appendChild(details);
+          appendTrace('[tool_call] #' + ev.step + ' ' + ev.name);
+        } else if (ev.type === 'policy_denied') {
+          appendTrace('[policy_denied] ' + ev.name + ': ' + ev.reason, 'deny');
+        } else if (ev.type === 'need_approval') {
+          appendTrace('[need_approval] ' + ev.approvalId + ' ' + ev.name, 'approval');
+          renderApprovalCard(ev);
+        } else if (ev.type === 'approval_resolved') {
+          appendTrace('[approval_resolved] ' + ev.approvalId + ' -> ' + ev.decision);
+        } else if (ev.type === 'tool_result') {
+          const card = document.getElementById('tc-' + ev.callId);
+          if (card) {
+            const pre = document.createElement('pre');
+            pre.textContent = 'Result (' + ev.status + ', ' + ev.durationMs + 'ms):\n' + ev.output;
+            card.appendChild(pre);
+          }
+          appendTrace('[tool_result] ' + ev.name + ' (' + ev.status + ', ' + ev.durationMs + 'ms)');
+        } else if (ev.type === 'turn_end') {
+          activeBubble = null;
+          mStatus.textContent = ev.status + ' (' + ev.steps + ' steps)';
+          mDuration.textContent = ev.durationMs + 'ms';
+          mTokens.textContent = ev.totalUsage.promptTokens + ' / ' + ev.totalUsage.completionTokens;
+          appendTrace('[turn_end] status=' + ev.status + ' duration=' + ev.durationMs + 'ms', 'done');
+        }
+      }
+
+      document.getElementById('composer').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const text = inputEl.value.trim();
+        if (!text || activeAbort) return;
+
+        inputEl.value = '';
+        appendMessage('user', text);
+        activeBubble = null;
+        activeAbort = new AbortController();
+        sendBtn.disabled = true;
+        stopBtn.disabled = false;
+
+        try {
+          const res = await fetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: text }),
+            signal: activeAbort.signal,
+          });
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const blocks = buf.split('\n\n');
+            buf = blocks.pop() || '';
+            for (const block of blocks) {
+              const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+              if (!dataLine) continue;
+              handleEvent(JSON.parse(dataLine.slice(6)));
+            }
+          }
+        } catch (err) {
+          appendTrace('[client] ' + err.message, 'deny');
+        } finally {
+          activeAbort = null;
+          sendBtn.disabled = false;
+          stopBtn.disabled = true;
+        }
+      });
+
+      stopBtn.addEventListener('click', () => activeAbort?.abort());
+
+      document.getElementById('refreshTraces').addEventListener('click', async () => {
+        const res = await fetch('/api/traces');
+        const list = await res.json();
+        traceEl.innerHTML = '';
+        for (const item of list) {
+          appendTrace(
+            item.traceId + ' [' + item.status + '] ' + item.steps + ' steps, ' + item.durationMs + 'ms — ' + item.userInput,
+            'done',
+          );
+        }
+      });
+    </script>
+  </body>
+</html>
