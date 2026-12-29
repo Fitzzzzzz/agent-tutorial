@@ -226,7 +226,9 @@ describe('SseTapParser', () => {
       'data: {not valid json at all',
       'data: null',
       'data: 12345',
-      `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] })}`,
+      'data: [1, 2, 3]',
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }], usage: null })}`,
+      `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } })}`,
       'data: [DONE]',
     ].join('\r\n'); // no trailing newline on purpose
 
@@ -241,6 +243,12 @@ describe('SseTapParser', () => {
     assert.equal(snap.contentChars, 2);
     assert.equal(snap.finishReason, 'stop');
     assert.equal(snap.done, true);
+    assert.deepEqual(snap.usage, {
+      promptTokens: 10,
+      completionTokens: 2,
+      totalTokens: 12,
+      cachedTokens: null,
+    });
   });
 });
 
@@ -261,7 +269,7 @@ describe('computeLatencyMetrics', () => {
     assert.equal(metrics.tokensPerSec, 51);
   });
 
-  it('sets non-streaming TTFT to totalMs when hasOutput is true, and null when false', () => {
+  it('sets non-streaming TTFT to totalMs when hasOutput is true (with tokensPerSec), and null when false', () => {
     const withOutput = computeLatencyMetrics({
       stream: false,
       totalMs: 850,
@@ -271,7 +279,7 @@ describe('computeLatencyMetrics', () => {
     });
     assert.equal(withOutput.ttftMs, 850);
     assert.equal(withOutput.tpotMs, null);
-    assert.equal(withOutput.tokensPerSec, null);
+    assert.equal(withOutput.tokensPerSec, 47.06);
 
     const withoutOutput = computeLatencyMetrics({
       stream: false,
@@ -285,7 +293,7 @@ describe('computeLatencyMetrics', () => {
     assert.equal(withoutOutput.tokensPerSec, null);
   });
 
-  it('handles edge cases: completionTokens <= 1, totalMs === ttftMs, and missing ttftMs', () => {
+  it('handles edge cases: single-token streaming, zero-decode streaming, missing TTFT, and zero totalMs', () => {
     const singleToken = computeLatencyMetrics({
       stream: true,
       totalMs: 500,
@@ -295,7 +303,7 @@ describe('computeLatencyMetrics', () => {
     });
     assert.equal(singleToken.ttftMs, 200);
     assert.equal(singleToken.tpotMs, null);
-    assert.equal(singleToken.tokensPerSec, null);
+    assert.equal(singleToken.tokensPerSec, 3.33);
 
     const zeroDecode = computeLatencyMetrics({
       stream: true,
@@ -306,7 +314,29 @@ describe('computeLatencyMetrics', () => {
     });
     assert.equal(zeroDecode.ttftMs, 200);
     assert.equal(zeroDecode.tpotMs, null);
-    assert.equal(zeroDecode.tokensPerSec, null);
+    assert.equal(zeroDecode.tokensPerSec, 50);
+
+    const missingTtftWithTokens = computeLatencyMetrics({
+      stream: true,
+      totalMs: 400,
+      ttftMs: null,
+      completionTokens: 10,
+      hasOutput: true,
+    });
+    assert.equal(missingTtftWithTokens.ttftMs, null);
+    assert.equal(missingTtftWithTokens.tpotMs, null);
+    assert.equal(missingTtftWithTokens.tokensPerSec, 25);
+
+    const zeroTotalMs = computeLatencyMetrics({
+      stream: true,
+      totalMs: 0,
+      ttftMs: 0,
+      completionTokens: 10,
+      hasOutput: true,
+    });
+    assert.equal(zeroTotalMs.ttftMs, 0);
+    assert.equal(zeroTotalMs.tpotMs, null);
+    assert.equal(zeroTotalMs.tokensPerSec, null);
 
     const noTokenStream = computeLatencyMetrics({
       stream: true,

@@ -172,7 +172,7 @@ export class SseTapParser {
       return;
     }
 
-    if (!parsed || typeof parsed !== 'object') return;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     const obj = parsed as Record<string, unknown>;
 
     if (obj.usage !== undefined) {
@@ -319,21 +319,30 @@ export function computeLatencyMetrics(input: LatencyMetricsInput): LatencyMetric
       ? totalMs
       : null;
 
-  if (
-    ttftMs === null ||
-    input.completionTokens === null ||
-    input.completionTokens <= 1
-  ) {
-    return { ttftMs, tpotMs: null, tokensPerSec: null };
-  }
+  const tokens = input.completionTokens;
 
-  const decodeMs = totalMs - ttftMs;
-  if (decodeMs <= 0) {
-    return { ttftMs, tpotMs: null, tokensPerSec: null };
-  }
+  const tpotMs =
+    input.stream &&
+    ttftMs !== null &&
+    tokens !== null &&
+    tokens > 1 &&
+    totalMs > ttftMs
+      ? round2((totalMs - ttftMs) / (tokens - 1))
+      : null;
 
-  const tpotMs = round2(decodeMs / (input.completionTokens - 1));
-  const tokensPerSec = round2(input.completionTokens / (decodeMs / 1000));
+  let tokensPerSec: number | null = null;
+  if (tokens !== null && tokens > 0) {
+    let durationMs: number;
+    if (input.stream) {
+      const genMs = totalMs - (ttftMs ?? 0);
+      durationMs = genMs > 0 ? genMs : totalMs;
+    } else {
+      durationMs = totalMs;
+    }
+    if (durationMs > 0) {
+      tokensPerSec = round2(tokens / (durationMs / 1000));
+    }
+  }
 
   return { ttftMs, tpotMs, tokensPerSec };
 }

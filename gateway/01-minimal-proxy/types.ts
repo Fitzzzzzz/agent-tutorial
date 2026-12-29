@@ -30,8 +30,8 @@ export interface GatewayRequestLog {
   timestamp: string;
   method: string;
   path: string;
-  clientModel: string | null;
-  upstreamModel: string | null;
+  clientModel: string;
+  upstreamModel: string;
   stream: boolean;
   statusCode: number;
   outcome: RequestOutcome;
