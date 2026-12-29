@@ -69,6 +69,10 @@ export default withMermaid({
               text: '0001: OpenAI 兼容协议与无头核心',
               link: '/adr/0001-openai-compat-and-headless-core',
             },
+            {
+              text: '0002: 客户端 Harness 与推理网关职责分离',
+              link: '/adr/0002-harness-gateway-separation',
+            },
           ],
         },
       ],

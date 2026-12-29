@@ -12,7 +12,7 @@
 | **模型 API 客户端**<br>（薄 HTTP/SSE 封装） | `openai` | `@anthropic-ai/sdk` | 发 HTTP 请求、解析 SSE 流式分片、提供 TS 类型、处理 429/5xx 重试与超时；**不包含 Agent Loop** |
 | **Agent SDK**<br>（高阶运行时框架） | `@openai/agents` | `@anthropic-ai/claude-agent-sdk` | 内置 Agent Loop、工具执行编排、上下文压缩、权限确认、子 Agent 调度等运行时能力 |
 
-本项目依赖 `openai` 只是把它当成**传输层 HTTP/SSE 客户端**使用——真正属于 Agent 的核心逻辑（Loop、工具调用与错误自愈、上下文工程、安全审批、子 Agent）全部由我们自己在 `stages/` 和 `src/` 里从零实现。
+本项目依赖 `openai` 只是把它当成**传输层 HTTP/SSE 客户端**使用——真正属于 Agent 的核心逻辑（Loop、工具调用与错误自愈、上下文工程、安全审批、子 Agent）全部由我们自己在 `harness/`、`gateway/` 和 `src/` 里从零实现。
 
 ## 2. `openai` 模块底层到底帮我们做了什么？
 

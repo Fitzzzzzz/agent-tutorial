@@ -6,7 +6,7 @@
 2. 接入现成 Agent SDK → 获得多轮对话与记忆
 3. 搭一层 GUI → 拼凑出完整 Agent
 
-这个直觉抓住了应用拼装的主干，但如果要真正理解内部设计、从零自己写一个 Agent Runtime，有 **3 个关键边界**必须先厘清。
+这个直觉抓住了应用拼装的主干，但如果要真正理解内部设计、从零自己写一套可落地的全栈 Agent 系统，有 **4 个关键边界**必须先厘清。
 
 ## 1. Chatbot 与 Agent 的分水岭不是「多轮对话」，而是 `Agent Loop`
 
@@ -40,14 +40,44 @@ flowchart LR
 
 Agent 交互包含思考流、工具调用状态、代码 Diff、敏感操作审批、任务中断等复杂交互。因此核心运行时应当设计成 **Headless（无头）+ 事件流驱动**——无论是 CLI、Web GUI 还是 IM 机器人，都只是消费同一套事件流的客户端。
 
-## 本教程演进路线
+## 4. 客户端 Harness 不是完整系统，生产级 Agent 还需要「服务端推理网关」与「底层推理引擎」
 
-| 阶段 | 目录 | 核心突破 |
+把单机客户端跑通只是上半场。一旦多个 Agent 实例并发运行、接入多家模型供应商或面向团队开放，把上游密钥、重试容灾、限流预算与安全审计全部塞进客户端会迅速失控。真正的全栈 Agent 系统需要清晰拆分为三层协同工作：
+
+| 层次 | 核心职责 | 为什么必须独立成层 |
 | :--- | :--- | :--- |
-| **Stage 01** | `stages/01-chatbot` | OpenAI 兼容 API、流式输出、无状态多轮对话 |
-| **Stage 02** | `stages/02-mini-agent` | ReAct 循环 + Tool Calling（跨过 Agent 门槛） |
-| **Stage 03** | `stages/03-session-context` | 会话持久化、Token 统计、上下文压缩（Compaction） |
-| **Stage 04** | `stages/04-tools-safety` | 工具注册中心、参数校验、权限审批钩子 |
-| **Stage 05** | `stages/05-memory-skills` | 长期记忆与动态技能/工具按需加载 |
-| **Stage 06** | `stages/06-subagents` | 子 Agent 调度与上下文隔离 |
-| **Stage 07** | `stages/07-event-stream-ui` | Headless 事件协议、CLI/Web GUI、Trace 与 Eval |
+| **客户端 Harness**<br>(`harness/` + `src/mini-agent/`) | 单次任务的智能编排（Agent Loop、工具执行、上下文压缩、记忆与子 Agent）及本地环境交互 | 贴近用户工作区与文件系统，负责「如何完成这一次任务」 |
+| **服务端推理网关**<br>(`gateway/` + `src/gateway/`) | 跨客户端流量治理：零缓冲 SSE 透传观测、多上游路由与熔断容灾、虚拟 Key 鉴权、RPM/TPM 限流、预算计费、Prompt Cache 亲和与安全护栏 | 集中托管真实上游 API Key 与全局配额，负责「如何稳定、安全、可控地调用模型」 |
+| **底层推理引擎**<br>(`mlx-lm` / Ollama / vLLM 等) | 将 HTTP 请求转化为显存与算力执行：Chat Template 渲染、Prefill/Decode 两阶段推理、KV Cache / Prefix Cache 复用、Continuous Batching | 决定 TTFT、TPOT 与吞吐上限，理解它才能真正做端到端性能归因 |
+
+```mermaid
+flowchart LR
+  H["客户端 Harness (任务编排 / 工具 / 上下文)"] -- "OpenAI 兼容请求 (虚拟 Key)" --> G["服务端推理网关 (观测 / 路由 / 限流 / 护栏)"]
+  G -- "真实凭证 + 容灾调度" --> E["底层推理引擎 (mlx-lm / Ollama / vLLM / 云端 API)"]
+```
+
+## 本教程双轨演进路线
+
+本教程采用「**第 1 篇客户端 Harness + 第 2 篇服务端推理网关**」双轨渐进实战。两篇共用同一套 OpenAI 兼容协议：完成第 2 篇后，第 1 篇任意章节只需修改 `LLM_BASE_URL` 和虚拟 `LLM_API_KEY`，即可零代码改动切流接入自建推理网关。
+
+### 第 1 篇：Harness 客户端渐进实战（`harness/01` ~ `harness/07`）
+
+| 阶段 | 源码目录 | 核心突破 |
+| :--- | :--- | :--- |
+| [01. LLM API 与多轮 Chatbot](/harness/01-llm-and-chat/) | `harness/01-chatbot` | OpenAI 兼容 API、流式输出、无状态多轮对话 |
+| [02. 最小 Agent Loop](/harness/02-agent-loop/) | `harness/02-mini-agent` | ReAct 循环 + Tool Calling（跨过 Agent 门槛） |
+| [03. 上下文工程与会话持久化](/harness/03-context-and-session/) | `harness/03-session-context` | 会话持久化、Token 统计、上下文压缩（Compaction） |
+| [04. 工具系统与安全边界](/harness/04-tools-and-safety/) | `harness/04-tools-safety` | 工具注册中心、参数校验、权限审批钩子 |
+| [05. 长期记忆与能力扩展](/harness/05-memory-and-extensions/) | `harness/05-memory-skills` | 长期记忆与动态技能/工具按需加载 |
+| [06. 子 Agent 调度与上下文隔离](/harness/06-subagents/) | `harness/06-subagents` | 子 Agent 调度与上下文隔离 |
+| [07. 事件流、GUI 与可观测评测](/harness/07-ui-and-observability/) | `harness/07-event-stream-ui` | Headless 事件协议、CLI/Web GUI、Trace 与 Eval |
+
+### 第 2 篇：推理网关渐进实战（`gateway/01` ~ `gateway/05`）
+
+| 阶段 | 源码目录 | 核心突破 |
+| :--- | :--- | :--- |
+| 01. 最小透传代理与零缓冲观测 | `gateway/01-minimal-proxy` | OpenAI 兼容代理、零缓冲 SSE 透传、TTFT / TPOT / Token 观测日志 |
+| 02. 多上游路由与容灾熔断 | `gateway/02-routing-resilience` | 模型别名路由、主备 Fallback、超时退避重试与熔断器状态机 |
+| 03. 虚拟 Key 鉴权、限流与预算 | `gateway/03-auth-ratelimit-budget` | 虚拟 API Key 分发、令牌桶 RPM/TPM 限流、多租户成本账本与预算卡控 |
+| 04. Agent-Aware 网关能力 | `gateway/04-agent-aware-gateway` | Prompt Cache 路由亲和、工具调用协议修复、输入输出安全护栏（Guardrails） |
+| 05. 底层推理引擎实验室 | `gateway/05-inference-engine-lab` | 接入本地 `mlx-lm` / Ollama / vLLM，实测 Chat Template、KV/Prefix Cache 与 Prefill/Decode 性能归因 |
