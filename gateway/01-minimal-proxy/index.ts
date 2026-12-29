@@ -14,7 +14,7 @@ function printUsage(): void {
   --port <port>           监听端口，0..65535（默认 GATEWAY_PORT 或 3100）
   --upstream <url>        上游 OpenAI 兼容服务 Base URL（默认 GATEWAY_UPSTREAM_URL 或 http://127.0.0.1:8080/v1）
   --model <name>          默认上游模型名（默认 GATEWAY_UPSTREAM_MODEL）
-  --force-model [bool]    是否强制改写上游模型名，默认 GATEWAY_FORCE_MODEL 或 true
+  --force-model [bool]    是否强制改写上游模型名，默认 GATEWAY_FORCE_MODEL 或 false
   --log-dir <dir>         JSONL 访问日志目录（默认 GATEWAY_LOG_DIR 或 .gateway-logs）
   --timeout <ms>          单次上游推理超时毫秒数（默认 GATEWAY_TIMEOUT_MS 或 120000）
   -h, --help              显示此帮助信息`);
@@ -40,7 +40,11 @@ function parsePort(raw: string, source: string): number {
 }
 
 function parseTimeout(raw: string, source: string): number {
-  const ms = Number(raw.trim());
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${source} 必须是正整数毫秒值，实际收到: ${raw}`);
+  }
+  const ms = Number(trimmed);
   if (!Number.isFinite(ms) || !Number.isInteger(ms) || ms <= 0) {
     throw new Error(`${source} 必须是正整数毫秒值，实际收到: ${raw}`);
   }
@@ -63,7 +67,7 @@ function parseCliConfig(argv: string[]): GatewayConfig | null {
     process.env.GATEWAY_FORCE_MODEL !== undefined &&
     process.env.GATEWAY_FORCE_MODEL.trim() !== ''
       ? parseBool(process.env.GATEWAY_FORCE_MODEL, 'GATEWAY_FORCE_MODEL')
-      : true;
+      : false;
   let requestTimeoutMs = parseTimeout(
     process.env.GATEWAY_TIMEOUT_MS?.trim() || '120000',
     'GATEWAY_TIMEOUT_MS',
@@ -77,19 +81,15 @@ function parseCliConfig(argv: string[]): GatewayConfig | null {
       if (!val) throw new Error(`参数 ${flag}= 缺少值`);
       return { val, nextIdx: idx };
     }
-    const next = argv[idx + 1];
-    if (!next || next.startsWith('-')) {
+    const val = argv[idx + 1]?.trim();
+    if (!val || val.startsWith('-')) {
       throw new Error(`参数 ${flag} 缺少值`);
     }
-    return { val: next.trim(), nextIdx: idx + 1 };
+    return { val, nextIdx: idx + 1 };
   };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--help' || arg === '-h') {
-      printUsage();
-      return null;
-    }
     if (arg === '--host' || arg.startsWith('--host=')) {
       const res = readValue('--host', i);
       host = res.val;
