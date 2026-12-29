@@ -92,8 +92,9 @@ function buildUpstreamHeaders(
 async function writeChunkWithBackpressure(
   res: http.ServerResponse,
   chunk: Uint8Array,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  if (res.writableEnded || res.destroyed) return false;
+  if (res.writableEnded || res.destroyed || signal?.aborted) return false;
   const ok = res.write(chunk);
   if (ok) return true;
   return new Promise<boolean>((resolve) => {
@@ -101,16 +102,20 @@ async function writeChunkWithBackpressure(
       cleanup();
       resolve(true);
     };
-    const onClose = () => {
+    const onStop = () => {
       cleanup();
       resolve(false);
     };
     const cleanup = () => {
       res.off('drain', onDrain);
-      res.off('close', onClose);
+      res.off('close', onStop);
+      res.off('error', onStop);
+      signal?.removeEventListener('abort', onStop);
     };
     res.on('drain', onDrain);
-    res.on('close', onClose);
+    res.on('close', onStop);
+    res.on('error', onStop);
+    signal?.addEventListener('abort', onStop, { once: true });
   });
 }
 
@@ -165,6 +170,7 @@ function createCascadeAbortController(
   let timedOut = false;
 
   const markClientAborted = () => {
+    if (timedOut || clientAborted) return;
     clientAborted = true;
     controller.abort(new Error('client_aborted'));
   };
@@ -175,7 +181,11 @@ function createCascadeAbortController(
       markClientAborted();
     }
   };
-  res.on('close', onClientClose);
+  if (res.destroyed || res.closed) {
+    markClientAborted();
+  } else {
+    res.on('close', onClientClose);
+  }
 
   const timeoutHandle = setTimeout(() => {
     if (!clientAborted) {
@@ -202,6 +212,7 @@ async function pipeSseResponse(
   tap: SseTapParser,
   requestId: string,
   onClientDisconnect: () => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -219,10 +230,12 @@ async function pipeSseResponse(
       if (!value || value.byteLength === 0) continue;
 
       // 先转发、再旁路解析：保证零缓冲直通客户端，同时尊重下游背压
-      const wrote = await writeChunkWithBackpressure(res, value);
+      const wrote = await writeChunkWithBackpressure(res, value, signal);
       tap.feed(value);
       if (!wrote) {
-        onClientDisconnect();
+        if (!signal?.aborted) {
+          onClientDisconnect();
+        }
         await reader.cancel().catch(() => {});
         break;
       }
@@ -506,6 +519,7 @@ async function handleChatCompletions(
         tap,
         requestId,
         cascade.markClientAborted,
+        cascade.controller.signal,
       );
 
       const snap = tap.getSnapshot();
@@ -528,7 +542,11 @@ async function handleChatCompletions(
         upstreamModel,
         stream: true,
         statusCode: 200,
-        outcome: cascade.isClientAborted() ? 'client_aborted' : 'ok',
+        outcome: cascade.isTimedOut()
+          ? 'timeout'
+          : cascade.isClientAborted()
+            ? 'client_aborted'
+            : 'ok',
         totalMs,
         ...metrics,
         ...snap.usage,

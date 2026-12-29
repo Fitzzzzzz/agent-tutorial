@@ -134,7 +134,7 @@ sequenceDiagram
 
 真实网络传输中，TCP/HTTP 分包永远不会恰好对齐 SSE 的换行边界，甚至可能把一个 3 字节的中文 UTF-8 字符从中间劈开在两个相邻的 `Uint8Array` 里。`SseTapParser` 通过 4 处细节保证旁路解析既精确又绝对安全：
 
-- **跨 chunk UTF-8 安全解码**：持有有状态的 `new TextDecoder('utf-8')` 并传入 `{ stream: true }`，自动暂存跨包截断的多字节尾巴，绝不出现乱码替换符 ``。
+- **跨 chunk UTF-8 安全解码**：持有有状态的 `new TextDecoder('utf-8')` 并传入 `{ stream: true }`，自动暂存跨包截断的多字节尾巴，绝不出现乱码替换符 `U+FFFD`。
 - **行缓冲重组**：用 `lineBuffer` 按 `\n` 切片并兼容 `\r\n`，跳过注释行（`:`）与空行。
 - **全形态首字判定**：同时监听 `delta.content`、`delta.reasoning_content`、`delta.reasoning` 与 `delta.tool_calls` 增量，保证思考模型和纯 Tool Calling 首字都能准确落点 TTFT。
 - **故障绝对隔离**：解析 JSON 失败时静默忽略，绝不向主数据流抛异常。
@@ -151,7 +151,7 @@ sequenceDiagram
 
 透明代理真正考验 Node.js HTTP 工程功底的地方都在这不到 90 行的核心函数里：
 
-- **自动补齐 `stream_options: { include_usage: true }`**：OpenAI 协议的流式响应默认不在末尾附带 Token 用量；代理在客户端未显式指定 `stream_options` 时自动注入该字段，让旁路解析器稳定拿到 `prompt_tokens`、`completion_tokens` 与 `cached_tokens`。
+- **自动补齐 `stream_options: { include_usage: true }`（在 `handleChatCompletions` 中完成）**：OpenAI 协议的流式响应默认不在末尾附带 Token 用量；代理在客户端未显式指定 `stream_options` 时自动注入该字段，让旁路解析器稳定拿到 `prompt_tokens`、`completion_tokens` 与 `cached_tokens`。
 - **`res.on('close')` 而不是 `req.on('close')`**：在 Node.js HTTP 服务端，对于 `POST` 请求，一旦请求体读取完成，`req` 就会立刻触发 `close` 事件——此时 SSE 响应甚至还没开始！因此客户端中途断连**必须**监听 `res.on('close')` 并校验 `!res.writableEnded`。
 - **先刷出、再旁路 + 下游背压保护**：响应头显式设置 `cache-control: no-cache, no-transform` 并立即 `res.flushHeaders()` 禁止中间层缓冲；循环中先通过 `writeChunkWithBackpressure(res, value)`（遇到内核发送缓冲区满时等待 `drain`）把原始字节发给客户端，再把副本喂给 `tap.feed(value)`。一旦写入侧断开，立刻触发 `onClientDisconnect()` 级联取消上游。
 
