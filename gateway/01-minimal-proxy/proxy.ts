@@ -186,7 +186,7 @@ async function handleRequest(
 ): Promise<void> {
   const { config, logStore, fetchFn, nowFn } = ctx;
   const method = req.method ?? 'GET';
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   const pathname = url.pathname;
   const requestId = generateRequestId(req);
 
@@ -227,6 +227,7 @@ async function handleRequest(
         res.end(text);
         return;
       }
+      await upstreamRes.body?.cancel().catch(() => {});
     } catch {
       // 下方尝试用 defaultUpstreamModel 兜底
     }
@@ -364,13 +365,14 @@ async function handleChatCompletions(
     forwardedBody.stream_options = { include_usage: true };
   }
 
+  // #region sse-passthrough-core
   // 客户端断连 + 请求超时双源级联取消上游推理
   const upstreamAbort = new AbortController();
   let clientAborted = false;
   let timedOut = false;
 
   const onClientClose = () => {
-    if (!res.writableEnded) {
+    if (!res.writableEnded && !timedOut) {
       clientAborted = true;
       upstreamAbort.abort(new Error('client_aborted'));
     }
@@ -378,8 +380,10 @@ async function handleChatCompletions(
   res.on('close', onClientClose);
 
   const timeoutHandle = setTimeout(() => {
-    timedOut = true;
-    upstreamAbort.abort(new Error('gateway_timeout'));
+    if (!clientAborted) {
+      timedOut = true;
+      upstreamAbort.abort(new Error('gateway_timeout'));
+    }
   }, config.requestTimeoutMs);
 
   const tap = new SseTapParser({ startedAtMs: startedAt, now: nowFn });
@@ -423,7 +427,9 @@ async function handleChatCompletions(
 
     const contentType = upstreamRes.headers.get('content-type') ?? '';
     const isSseResponse =
-      isStream && contentType.includes('text/event-stream') && upstreamRes.body !== null;
+      isStream &&
+      contentType.toLowerCase().includes('text/event-stream') &&
+      upstreamRes.body !== null;
 
     if (isSseResponse && upstreamRes.body) {
       res.writeHead(200, {
@@ -457,6 +463,7 @@ async function handleChatCompletions(
 
       tap.flush();
       if (!res.writableEnded) res.end();
+      // #endregion sse-passthrough-core
 
       const snap = tap.getSnapshot();
       const totalMs = round2(Math.max(0, nowFn() - startedAt));

@@ -55,9 +55,10 @@ export class AccessLogStore {
       : 200;
     this.onLog = options.onLog;
 
-    if (options.logDir && options.logDir.trim().length > 0) {
-      fs.mkdirSync(options.logDir, { recursive: true });
-      this.logFilePath = path.join(options.logDir, 'access.jsonl');
+    const trimmedDir = options.logDir?.trim();
+    if (trimmedDir) {
+      fs.mkdirSync(trimmedDir, { recursive: true });
+      this.logFilePath = path.join(trimmedDir, 'access.jsonl');
     } else {
       this.logFilePath = null;
     }
