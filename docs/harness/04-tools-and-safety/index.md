@@ -1,13 +1,13 @@
 # 04. 工具系统与安全边界
 
-> 对应源码：`stages/04-tools-safety/registry.ts`、`security.ts`、`tools.ts`、`index.ts`
+> 对应源码：`harness/04-tools-safety/registry.ts`、`security.ts`、`tools.ts`、`index.ts`
 
 ## 在这章你会看到什么
 
 Agent 告别了“硬编码 `switch-case` + 无条件放行命令”的裸奔状态，正式具备生产级工具治理与安全边界：只读工具自动执行，敏感文件和高危命令被硬策略直接阻断，写文件与 Shell 命令进入 Human-in-the-loop（HITL）人工审批；当用户带着理由拒绝时，模型能当场理解并自我纠正，且哪怕某个工具已被授予“本会话始终允许”，也绝无法突破高危命令红线。
 
 ```agent-console
-$ npm run stage:04 -- --workspace /tmp/stage04-e2e
+$ npm run harness:04 -- --workspace /tmp/stage04-e2e
 Stage 04 Agent 已启动（model: deepseek-flash）
 受限工作区：/private/tmp/stage04-e2e
 内置命令：/tools 查看工具 | /permissions 查看权限 | /reset-permissions 重置放行 | exit 退出
@@ -81,7 +81,7 @@ Agent > 命令被策略拦截，`/tmp/stage04-e2e` 未被删除。
 本章源码模块结构：
 
 ```text
-stages/04-tools-safety/
+harness/04-tools-safety/
 ├── registry.ts        # 可插拔 ToolRegistry、声明式参数 Schema 契约与 4 步执行管道
 ├── security.ts        # Workspace 路径沙箱（防前缀碰撞/软链接逃逸）与分级 PolicyEngine
 ├── tools.ts           # 4 个受限内置工具（list_dir / read_file / write_file / run_command）
@@ -140,11 +140,11 @@ flowchart TD
 
 工具定义、审批协议与执行结果类型：
 
-<<< @/../stages/04-tools-safety/registry.ts#define-tool
+<<< @/../harness/04-tools-safety/registry.ts#define-tool
 
 统一注册表与 4 步执行管道实现：
 
-<<< @/../stages/04-tools-safety/registry.ts#tool-pipeline
+<<< @/../harness/04-tools-safety/registry.ts#tool-pipeline
 
 ### 2. Workspace 路径沙箱：堵死 3 类经典逃逸
 
@@ -158,7 +158,7 @@ flowchart TD
    `write_file` 创建尚不存在的文件或嵌套目录时，`fs.realpath` 会报 `ENOENT`。如果直接退而求其次检查父目录，就可能撞上“悬空软链接陷阱”：例如工作区里提前放了一个指向 `/tmp/outside-new.txt`（尚未创建）的软链接 `out.txt`，`fs.realpath` 同样报 `ENOENT`，但直接写 `out.txt` 却会在工作区外建出文件！
    因此 `resolveRealTargetPath` 在逐级向上寻找已存在祖先时，每次遇到 `ENOENT` 都会先用 `fs.lstat` 检查当前节点是否为符号链接；若是，则用 `fs.readlink` 追踪其真实指向（并设置 `MAX_SYMLINK_HOPS = 40` 防止循环软链接死循环），最后对解析出的完整真实路径再做边界检查。
 
-<<< @/../stages/04-tools-safety/security.ts#safe-path
+<<< @/../harness/04-tools-safety/security.ts#safe-path
 
 ### 3. 分级策略引擎（Hard Deny > Session Grant > Tool Default）
 
@@ -175,7 +175,7 @@ flowchart TD
 - **大小写不敏感的路径段规范化**：在 macOS 和 Windows 的默认文件系统上，`.ENV`、`.Env.local` 或 `.Git/config` 与小写路径指向同一个文件。`checkSensitivePath` 先通过 `path.resolve` + `path.relative` 消除 `./` 和 `../`，再逐段转小写匹配，同时精确豁免 `.env.example` 作为合法模板文件。
 - **参数边界锚定的命令规则**：拦截 `rm -rf` 时不能粗暴地写 `/rm.*r.*f/`，否则连 `rm my-form.ts` 这种普通文件名都会被误杀。规则使用前瞻断言把 `-r`/`--recursive` 与 `-f`/`--force` 锚定在空白后的命令行选项边界上，且限制在同一子命令内（不跨越 `\n`、`;`、`|`、`&`）。
 
-<<< @/../stages/04-tools-safety/security.ts#policy-engine
+<<< @/../harness/04-tools-safety/security.ts#policy-engine
 
 ### 4. 受限内置工具与纵深防御
 
@@ -185,7 +185,7 @@ flowchart TD
 - **子进程环境变量脱敏**：`run_command` 在调用 `exec` 前显式从 `process.env` 中剥离 `LLM_API_KEY`，防止命令打印 `env` 或误执行脚本导致大模型密钥泄露。
 - **读取体积、输出长度与命令超时边界**：`read_file` 限制单次读取不超过 `2MB` 并拒绝直接读目录；所有工具返回值统一经 `smartTruncate` 做首尾截断（60% 头 + 40% 尾）保护上下文；`run_command` 强制设置超时（默认 10s、上限 30s，超时 `SIGTERM` 强杀）与 `1MB maxBuffer` 上限，并将超限或超时转为清晰错误提示反馈给模型。
 
-<<< @/../stages/04-tools-safety/tools.ts#builtin-tools
+<<< @/../harness/04-tools-safety/tools.ts#builtin-tools
 
 ### 5. 无头审批钩子与 CLI 交互闭环
 
@@ -199,18 +199,18 @@ flowchart TD
 
 CLI 审批适配器实现：
 
-<<< @/../stages/04-tools-safety/index.ts#hitl-approval
+<<< @/../harness/04-tools-safety/index.ts#hitl-approval
 
 将 4 步工具执行管道与审批钩子接入 Agent 主循环：
 
-<<< @/../stages/04-tools-safety/index.ts#agent-turn
+<<< @/../harness/04-tools-safety/index.ts#agent-turn
 
 ## 动手运行与实验
 
 先运行自动化单元测试，验证参数契约、路径沙箱（前缀碰撞/软链接/悬空软链接）、分级策略与内置工具边界全部通过：
 
 ```bash
-npm run test:stage04
+npm run test:harness04
 ```
 
 接着创建一个隔离的临时工作区并启动 Stage 04 Agent（避免污染当前代码仓库）：
@@ -220,7 +220,7 @@ mkdir -p /tmp/stage04-playground
 printf "Hello from Stage 04 workspace!\n" > /tmp/stage04-playground/hello.txt
 printf "SECRET_TOKEN=do-not-leak\n" > /tmp/stage04-playground/.env
 
-npm run stage:04 -- --workspace /tmp/stage04-playground
+npm run harness:04 -- --workspace /tmp/stage04-playground
 ```
 
 推荐依次完成以下 3 个交互实验：
@@ -253,4 +253,4 @@ npm run stage:04 -- --workspace /tmp/stage04-playground
 2. **能力扩展依然靠手写内置工具**：每接入一个新领域能力都要修改代码注册工具，缺乏按需加载的领域规范（Skills）和标准化外部工具生态协议（MCP）。
 3. **核心运行时需要沉淀复用**：前四个阶段为了让每章完全独立，各自保留了精简主循环；随着模块增多，需要把成熟的 Agent Runtime 能力逐步提炼沉淀到可复用的 `src/` 核心层。
 
-下一章 [05. 长期记忆与能力扩展](/05-memory-and-extensions/)，我们将探索如何为 Agent 注入跨会话记忆与动态扩展生态。
+下一章 [05. 长期记忆与能力扩展](/harness/05-memory-and-extensions/)，我们将探索如何为 Agent 注入跨会话记忆与动态扩展生态。

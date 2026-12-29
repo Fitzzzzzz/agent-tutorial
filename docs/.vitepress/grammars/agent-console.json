@@ -68,7 +68,7 @@
     },
     {
       "name": "meta.runtime-event.agent-console",
-      "match": "^(\\s*)(\\[(?:Compaction|熔断|Approval|Policy|Sandbox|Error|Memory|Skill|MCP|Trace|Eval|PASS|FAIL|Subagent(?:\\s+#\\d+)?)\\])(.*)$",
+      "match": "^(\\s*)(\\[(?:Compaction|熔断|Approval|Policy|Sandbox|Error|Memory|Skill|MCP|Trace|Eval|PASS|FAIL|Gateway|Engine|Subagent(?:\\s+#\\d+)?)\\])(.*)$",
       "captures": {
         "2": { "name": "variable.parameter.tag.runtime.agent-console" },
         "3": { "name": "string.unquoted.runtime-detail.agent-console" }
@@ -85,7 +85,7 @@
     },
     {
       "name": "meta.status-kv.agent-console",
-      "match": "^(\\s+)(Session|活跃消息数|估算 Token|上次 API 实测|Workspace|本会话已放行工具|硬拒绝规则|Memory 目录|MCP 服务|Trace 目录|累计派发|角色分布|内部消化|主上下文回传|上下文隔离收益)(:)(.*)$",
+      "match": "^(\\s+)(Session|活跃消息数|估算 Token|上次 API 实测|Workspace|本会话已放行工具|硬拒绝规则|Memory 目录|MCP 服务|Trace 目录|累计派发|角色分布|内部消化|主上下文回传|上下文隔离收益|Upstream|TTFT|TPOT|吞吐|日志目录)(:)(.*)$",
       "captures": {
         "2": { "name": "support.function.status-key.agent-console" },
         "3": { "name": "punctuation.separator.agent-console" },
@@ -94,7 +94,7 @@
     },
     {
       "name": "comment.line.banner.agent-console",
-      "match": "^(?:Stage\\s+\\d+.*|已创建新会话：.*|已恢复会话：.*|受限工作区：.*|长期记忆：.*|内置命令：.*)$"
+      "match": "^(?:Stage\\s+\\d+.*|Gateway\\s+\\d+.*|Harness\\s+\\d+.*|已创建新会话：.*|已恢复会话：.*|受限工作区：.*|长期记忆：.*|内置命令：.*)$"
     }
   ]
 }

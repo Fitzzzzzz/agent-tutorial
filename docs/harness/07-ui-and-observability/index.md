@@ -1,6 +1,6 @@
 # 07. 事件流、GUI 与可观测评测
 
-> 对应源码：`src/mini-agent/`、`stages/07-event-stream-ui/cli.ts`、`web-server.ts`、`public/index.html`、`evals/`
+> 对应源码：`src/mini-agent/`、`harness/07-event-stream-ui/cli.ts`、`web-server.ts`、`public/index.html`、`evals/`
 
 ## 在这章你会看到什么
 
@@ -33,7 +33,7 @@ $ npm run eval:live
 [Eval] 汇总：3/3 通过 (100.0%) | 总耗时 4911ms | 总 Token 5843
 
 # 3) 启动零依赖 Web GUI（SSE 流式对话 + 审批卡片 + 实时 Trace 面板）
-$ npm run stage:07:web
+$ npm run harness:07:web
 Stage 07 Web GUI 已启动：http://127.0.0.1:3070
 模型：deepseek-flash | 受限工作区：/workspace/agent-tutorial | Trace 目录：/workspace/agent-tutorial/.traces
 ```
@@ -50,9 +50,9 @@ src/mini-agent/               # 可复用无头 Agent Runtime SDK（零 UI 耦�
 ├── agent.ts                  # MiniAgent（runTurn AsyncGenerator + resolveApproval 通道）
 └── index.ts                  # SDK 统一出口
 
-stages/07-event-stream-ui/    # 双端客户端（零业务逻辑，纯粹消费事件流）
-├── cli.ts                    # 终端 CLI 客户端（npm run stage:07）
-├── web-server.ts             # 零依赖原生 HTTP + SSE 服务端（npm run stage:07:web）
+harness/07-event-stream-ui/    # 双端客户端（零业务逻辑，纯粹消费事件流）
+├── cli.ts                    # 终端 CLI 客户端（npm run harness:07）
+├── web-server.ts             # 零依赖原生 HTTP + SSE 服务端（npm run harness:07:web）
 └── public/index.html         # 单页双栏 Web GUI（流式气泡 + 工具卡片 + 审批按钮 + Trace）
 
 evals/                        # 分层自动化回归评测集
@@ -148,11 +148,11 @@ sequenceDiagram
 
 因为所有状态机、校验、安全策略和 Trace 都已沉淀进 `MiniAgent`，CLI 客户端的核心逻辑精简到只剩一个 `switch (ev.type)` 渲染器：
 
-<<< @/../stages/07-event-stream-ui/cli.ts#cli-consumer
+<<< @/../harness/07-event-stream-ui/cli.ts#cli-consumer
 
 Web 端同样薄如蝉翼，零第三方 Web 框架，直接用 Node 原生 `http.createServer` 实现 `GET /`、`POST /api/chat`（SSE）、`POST /api/approve` 与 `GET /api/traces`。特别注意：**客户端中途断连必须监听 `res.on('close')`（且判断 `!res.writableEnded`），而不是 `req.on('close')`**——因为 POST 请求在请求体读完时就会触发 `req.close`！
 
-<<< @/../stages/07-event-stream-ui/web-server.ts#web-sse-server
+<<< @/../harness/07-event-stream-ui/web-server.ts#web-sse-server
 
 > **生产演进提示**：本章的 `pendingApprovals` 存放在单进程内存 `Map` 中，适合单机本地开发与桌面端 Agent；若部署到多副本无状态 HTTP 集群，可将挂起的 `messages` 与待审批 `tool_call` 持久化为数据库检查点（Checkpoint），审批回调抵达任意节点后重建上下文续跑。
 
@@ -177,7 +177,7 @@ Eval Harness 核心实现（支持 `--report <file>` 导出 JSON 报告做版本
 ```bash
 # 运行 SDK 单元测试 + Web SSE 集成测试
 npm run test:sdk
-npm run test:stage07
+npm run test:harness07
 
 # 运行 8 条离线确定性回归评测（毫秒级，0 Token 成本）
 npm run eval
@@ -197,10 +197,10 @@ npm run eval:live
 
 ```bash
 # 方式 A：终端 CLI 消费事件流（内置 /trace 查看 .traces/ 落盘轨迹）
-npm run stage:07
+npm run harness:07
 
 # 方式 B：启动零依赖浏览器 Web GUI（默认 http://127.0.0.1:3070）
-npm run stage:07:web
+npm run harness:07:web
 ```
 
 打开 `http://127.0.0.1:3070`，可以依次体验：

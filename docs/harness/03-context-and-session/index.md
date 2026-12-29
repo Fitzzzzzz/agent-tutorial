@@ -1,13 +1,13 @@
 # 03. 上下文工程与会话持久化
 
-> 对应源码：`stages/03-session-context/session.ts`、`context.ts`、`tools.ts`、`index.ts`
+> 对应源码：`harness/03-session-context/session.ts`、`context.ts`、`tools.ts`、`index.ts`
 
 ## 在这章你会看到什么
 
 Agent 拥有了“跨进程记忆”与“上下文自我瘦身”能力：可以实时观测 Token 预算与 Prompt Cache 命中率、将早期历史压缩为结构化摘要，退出终端后通过 `--resume` 无缝接续上下文。
 
 ```agent-console
-$ npm run stage:03
+$ npm run harness:03
 已创建新会话：20261204-104526-1tns
 Stage 03 Agent 已启动（model: deepseek-flash，上下文预算: 12000 tokens）
 内置命令：/status 查看预算 | /compact 手动压缩 | /sessions 列出会话 | exit 退出
@@ -33,7 +33,7 @@ You > /compact
 You > exit
 
 # ---------- 重启进程，从磁盘 JSONL 检查点断点恢复 ----------
-$ npm run stage:03 -- --resume latest
+$ npm run harness:03 -- --resume latest
 已恢复会话：20261204-104526-1tns（当前活跃上下文 10 条消息）
 
 You > 你还记得我的代号叫什么吗？
@@ -117,9 +117,9 @@ flowchart LR
 
 事件结构与追加/回放实现：
 
-<<< @/../stages/03-session-context/session.ts#session-types
+<<< @/../harness/03-session-context/session.ts#session-types
 
-<<< @/../stages/03-session-context/session.ts#jsonl-store
+<<< @/../harness/03-session-context/session.ts#jsonl-store
 
 ### 2. 工具输出治理：首尾保留截断（Head + Tail Truncation）
 
@@ -127,7 +127,7 @@ Stage 02 直接从头截取前 8000 字符，但在工程排查里有一个大�
 
 升级为「60% 头部 + 40% 尾部」截断策略后，既保留开头的命令上下文/文件头，又留住结尾的异常信息：
 
-<<< @/../stages/03-session-context/tools.ts#head-tail-truncate
+<<< @/../harness/03-session-context/tools.ts#head-tail-truncate
 
 ### 3. Token 预算监控
 
@@ -136,7 +136,7 @@ Stage 02 直接从头截取前 8000 字符，但在工程排查里有一个大�
 - **调用前本地预警（零依赖估算）**：每次调用 LLM 前，按中英文字符比例估算当前 `messages` 的 Token 占用（中文约 `0.75 token/char`，ASCII/代码约 `0.25 token/char`，再加每条消息约 4 token 的角色开销）。一旦达到预算上限的 `80%`（`CONTEXT_MAX_TOKENS * 0.8`），立即触发压缩。
 - **调用后服务端实测（精准观测）**：请求 API 时传入 `stream_options: { include_usage: true }`，从最后一个流式 chunk 拿到模型服务端返回的真实 `prompt_tokens`、`completion_tokens` 以及 `cached_tokens`，通过 `/status` 随时核对估算偏差与 Prompt Cache 命中率。
 
-<<< @/../stages/03-session-context/context.ts#token-budget
+<<< @/../harness/03-session-context/context.ts#token-budget
 
 ### 4. 上下文压缩（Compaction）与安全切分
 
@@ -161,11 +161,11 @@ Stage 03 采用的是当前工业界（Claude Code、Codex CLI、Cursor、OpenHa
 
 核心压缩实现（`compactMessages`：切片 → 转写 → LLM 摘要 → 数组重组）：
 
-<<< @/../stages/03-session-context/context.ts#compact-messages
+<<< @/../harness/03-session-context/context.ts#compact-messages
 
 阈值触发与检查点落盘（`maybeCompact`：水位达 80% 或收到 `/compact` 时触发，并将压缩检查点追加写入 JSONL）：
 
-<<< @/../stages/03-session-context/index.ts#maybe-compact
+<<< @/../harness/03-session-context/index.ts#maybe-compact
 
 > **延伸阅读**：这里实现的是工业界主流范式的最小闭环版；如果想了解生产级 Agent 完整的 **4 级上下文治理漏斗**（包括零成本的 Tool Result Clearing、增量防失真摘要、复用 KV Cache 做压缩等进阶手段），详见学习笔记：[业界主流的 Agent 上下文压缩（Compaction）方案拆解](/notes/2026-12-10-context-compaction-strategies)。
 
@@ -186,7 +186,7 @@ messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(
 
 安全切分点实现（按 `user` 轮次边界切分，天然保证每组 `tool_calls` 与 `tool` 成对完整）：
 
-<<< @/../stages/03-session-context/context.ts#safe-split
+<<< @/../harness/03-session-context/context.ts#safe-split
 
 ### 5. Prompt Cache 友好设计
 
@@ -195,11 +195,11 @@ messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(
 - **静态 System Prompt 置顶且不动**：绝不把“当前精确时间（秒级）”、“随机 sessionId”写进 `messages[0]`，否则每轮都会破坏缓存前缀。
 - **只在达到阈值时批量压缩**：平时仅在数组尾部追加消息（Append-Only），最大化复用前面已缓存的 Token，既省钱又大幅降低首字延迟（TTFT）。
 
-<<< @/../stages/03-session-context/index.ts#static-system-prompt
+<<< @/../harness/03-session-context/index.ts#static-system-prompt
 
 将自动压缩与 JSONL 落盘接入 Agent 主循环：
 
-<<< @/../stages/03-session-context/index.ts#agent-turn
+<<< @/../harness/03-session-context/index.ts#agent-turn
 
 ## 动手运行与实验
 
@@ -207,7 +207,7 @@ messages: [0]system  [1]user1  [2]asst1  [3]user2  [4]asst(tool_calls)  [5]tool(
 
 ```bash
 # 启动新会话
-npm run stage:03
+npm run harness:03
 ```
 
 在终端里依次输入：
@@ -219,10 +219,10 @@ npm run stage:03
 
 ```bash
 # 查看已保存的会话列表
-npm run stage:03 -- --list
+npm run harness:03 -- --list
 
 # 恢复最近一次会话
-npm run stage:03 -- --resume latest
+npm run harness:03 -- --resume latest
 ```
 
 输入 `你还记得我的代号和我在学什么吗？`，它应当能准确答出。
@@ -231,16 +231,16 @@ npm run stage:03 -- --resume latest
 
 ```bash
 # 故意把上下文预算调小到 1200 tokens
-CONTEXT_MAX_TOKENS=1200 npm run stage:03
+CONTEXT_MAX_TOKENS=1200 npm run harness:03
 ```
 
 连续让它读取 `package.json`、`tsconfig.json`、`README.md`，或随时输入 `/compact` 手动触发压缩，观察终端打印的 Token 压缩前后对比，并打开 `.sessions/<sessionId>.jsonl` 查看落盘的 `compaction` 检查点记录。
 
 ## 本节暴露的新问题（通往 Stage 04）
 
-现在我们的 Agent 已经能跨进程恢复、也不会再被长对话撑爆上下文了；但只要你看一眼 `stages/03-session-context/tools.ts`，就会发现两个越来越紧迫的隐患：
+现在我们的 Agent 已经能跨进程恢复、也不会再被长对话撑爆上下文了；但只要你看一眼 `harness/03-session-context/tools.ts`，就会发现两个越来越紧迫的隐患：
 
 1. 工具定义和执行还是写死在 `switch-case` 里，参数校验靠手工 `if`，扩展性差。
 2. **`run_command` 依然没有任何安全拦截**——一旦模型想执行写文件或破坏性 Shell 命令，当前代码会无条件放行！
 
-下一章 [04. 工具系统与安全边界](/04-tools-and-safety/)，我们将构建可扩展的 `ToolRegistry`、分级权限策略与 Human-in-the-loop（HITL）审批机制。
+下一章 [04. 工具系统与安全边界](/harness/04-tools-and-safety/)，我们将构建可扩展的 `ToolRegistry`、分级权限策略与 Human-in-the-loop（HITL）审批机制。

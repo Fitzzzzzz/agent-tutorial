@@ -1,6 +1,6 @@
 # 05. 长期记忆与能力扩展
 
-> 对应源码：`stages/05-memory-skills/memory.ts`、`skills.ts`、`mcp.ts`、`demo-mcp-server.ts`、`index.ts`
+> 对应源码：`harness/05-memory-skills/memory.ts`、`skills.ts`、`mcp.ts`、`demo-mcp-server.ts`、`index.ts`
 
 ## 在这章你会看到什么
 
@@ -8,7 +8,7 @@ Agent 正式突破单次会话与内置代码的边界：它能把用户偏好�
 
 ```agent-console
 # ---------- 进程 1：沉淀跨会话长期记忆 ----------
-$ npm run stage:05 -- --memory-dir /tmp/stage05-e2e-mem
+$ npm run harness:05 -- --memory-dir /tmp/stage05-e2e-mem
 [MCP] 已连接 stage05-demo-mcp@0.1.0，动态挂载 2 个工具：lookup_glossary, estimate_cost
 Stage 05 Agent 已启动（model: deepseek-flash）
 长期记忆：0 条 (/tmp/stage05-e2e-mem) | 技能目录：2 个 | 工具总数：6 个
@@ -28,7 +28,7 @@ Agent > 已记住，后续会话会生效：
 You > exit
 
 # ---------- 进程 2：全新启动，验证跨会话召回 + 渐进式 Skill + MCP 扩展 ----------
-$ npm run stage:05 -- --memory-dir /tmp/stage05-e2e-mem
+$ npm run harness:05 -- --memory-dir /tmp/stage05-e2e-mem
 [MCP] 已连接 stage05-demo-mcp@0.1.0，动态挂载 2 个工具：lookup_glossary, estimate_cost
 Stage 05 Agent 已启动（model: deepseek-flash）
 长期记忆：2 条 (/tmp/stage05-e2e-mem) | 技能目录：2 个 | 工具总数：6 个
@@ -79,7 +79,7 @@ You > /mcp
 ├── memories.json                        # 结构化真相源（原子写入）
 └── MEMORY.md                            # 自动同步的人类可读 Markdown 视图
 
-stages/05-memory-skills/
+harness/05-memory-skills/
 ├── memory.ts                            # 长期记忆存储（双文件投影、写锁与中英文检索）
 ├── skills.ts                            # 渐进式能力加载器（L1 元数据目录 + L2 按需正文）
 ├── mcp.ts                               # 零依赖标准 MCP stdio 客户端（JSON-RPC 2.0）
@@ -175,7 +175,7 @@ sequenceDiagram
 
 长期记忆存储、双文件投影与紧凑索引构建实现：
 
-<<< @/../stages/05-memory-skills/memory.ts#memory-store
+<<< @/../harness/05-memory-skills/memory.ts#memory-store
 
 为了在零外部向量库依赖的前提下获得可靠的中英文检索效果，`tokenizeQuery` 与 `scoreEntry` 采用了轻量的**中英文混合分词 + 字段加权打分**方案：
 
@@ -183,7 +183,7 @@ sequenceDiagram
 - **中文（CJK）**：由于中文没有空格边界，将连续汉字切分为重叠的 **2-gram**（例如 `"项目代号"` -> `["项目", "目代", "代号"]`，单字查询保留单字），无需引入重型分词词典即可稳定命中子串；
 - **字段加权与时间决胜**：命中标题权重最高（完整短语 `+6` / 词元 `+3`），其次是标签（`+5` / `+2.5`），最后是正文（`+2` / `+1`）；同分时按 `updatedAt` 倒序排列，优先返回最新事实。
 
-<<< @/../stages/05-memory-skills/memory.ts#memory-search
+<<< @/../harness/05-memory-skills/memory.ts#memory-search
 
 ### 2. 渐进式能力加载（Progressive Disclosure / Skills）
 
@@ -198,7 +198,7 @@ sequenceDiagram
 2. **会话级去重与显式重载**：记录当前会话已加载过的技能集合 `loadedSkills`，重复调用时直接返回轻量提示避免把同一份几千字手册反复塞进 `messages`；若确实在会话期间编辑了技能文件，可传入 `force: true` 强制重新读取。
 3. **正文体积上限保护**：单份技能手册超过 `MAX_SKILL_BODY_CHARS`（8000 字符）自动截断并给出提示，防止误放入超长文档撑爆上下文。
 
-<<< @/../stages/05-memory-skills/skills.ts#skill-loader
+<<< @/../harness/05-memory-skills/skills.ts#skill-loader
 
 ### 3. 零依赖标准 MCP stdio 协议接入
 
@@ -211,11 +211,11 @@ Model Context Protocol（MCP）听起来很宏大，但剥开框架外衣，它�
 - **隔离服务端主动消息防止 `id` 碰撞**：JSON-RPC 2.0 允许服务端使用自己的递增编号向客户端发起请求。`handleLine` 明确忽略携带 `method` 字段的服务端请求/通知，只将纯响应（无 `method` 且含 `result`/`error`）匹配回客户端 `pending` 表，彻底消除编号碰撞隐患。
 - **优雅关闭回收子进程**：`close()` 先关闭 `stdin` 并发送 `SIGTERM` 让子进程体面收尾；若 300ms 内未退出则升级 `SIGKILL` 兜底，并给定时器调用 `.unref()`，确保宿主进程正常退出时不会残留僵尸进程或阻塞事件循环。
 
-<<< @/../stages/05-memory-skills/mcp.ts#mcp-client
+<<< @/../harness/05-memory-skills/mcp.ts#mcp-client
 
 为了做到离线可跑、零第三方服务依赖，本章同时附带了一个极简标准 MCP Server（`demo-mcp-server.ts`），提供 `lookup_glossary`（术语库查询）与 `estimate_cost`（按内置价目表精确算费）两个工具，完整响应 `initialize`、`ping`、`tools/list`、`tools/call`，并在收到无 `id` 的 Notification 时保持静默、遇到管道断开（`EPIPE`）时安静退出：
 
-<<< @/../stages/05-memory-skills/demo-mcp-server.ts#mcp-demo-server
+<<< @/../harness/05-memory-skills/demo-mcp-server.ts#mcp-demo-server
 
 ### 4. 统一动态工具扩展面与启动上下文装配
 
@@ -224,22 +224,22 @@ Model Context Protocol（MCP）听起来很宏大，但剥开框架外衣，它�
 - **命名空间隔离防冲突**：外部 MCP 工具统一按 `mcp_<server>__<tool>` 格式重命名（如 `mcp_demo__estimate_cost`），即使未来同时挂载多个外部 MCP Server 且各自暴露了同名工具（如 `search`），也不会互相覆盖。
 - **Schema 兼容清洗（`sanitizeJsonSchema`）**：不同 MCP Server 返回的 `inputSchema` 可能附带顶层 `$schema` 元字段或缺失 `properties`，在暴露给 OpenAI 兼容协议前统一剥离 `$schema` 并补齐 `type: "object"` 与 `properties`，提高跨模型网关兼容性。
 
-<<< @/../stages/05-memory-skills/index.ts#dynamic-tools
+<<< @/../harness/05-memory-skills/index.ts#dynamic-tools
 
 启动期的 System Prompt 装配同样恪守 Prompt Cache 友好原则：`buildSystemPrompt` 只把轻量记忆标题索引、技能 L1 元数据目录和 MCP 简短使用指引写入 `messages[0]`，在整场会话过程中保持前缀稳定不变，把高频变动的检索结果、完整技能正文与 MCP 返回值全部留到对话流里的 `role: "tool"` 消息中按需追加。
 
-<<< @/../stages/05-memory-skills/index.ts#system-context
+<<< @/../harness/05-memory-skills/index.ts#system-context
 
 最后在主循环 `runAgentTurn` 与 `executeUnifiedTool` 中，无论模型调用的是记忆工具、技能加载器还是跨进程 MCP 工具，都会经过同一套参数解析与异常捕获包装——任何非法 JSON 参数或远端执行失败都会转化为清晰可读的 `Error: ...` 文本写回 `role: "tool"`，严格保持 `tool_call_id` 配对完整，让模型能够自主纠偏或向用户如实说明。
 
-<<< @/../stages/05-memory-skills/index.ts#agent-turn
+<<< @/../harness/05-memory-skills/index.ts#agent-turn
 
 ## 动手运行与实验
 
 先运行 Stage 05 的自动化单元测试，验证长期记忆的原子读写/并发锁/中英文打分、渐进式技能的 L1/L2 加载与去重，以及 MCP stdio 客户端与演示 Server 的完整协议交互：
 
 ```bash
-npm run test:stage05
+npm run test:harness05
 ```
 
 接下来使用隔离的 `--memory-dir /tmp/stage05-play` 目录，亲手跑通以下三个核心实验（避免污染仓库默认的 `.memory/` 目录）：
@@ -249,7 +249,7 @@ npm run test:stage05
 启动进程 1：
 
 ```bash
-npm run stage:05 -- --memory-dir /tmp/stage05-play
+npm run harness:05 -- --memory-dir /tmp/stage05-play
 ```
 
 1. 输入：`请记住我的长期偏好：回答优先用要点呈现，我的项目代号叫 Orion。`
@@ -277,13 +277,13 @@ cat /tmp/stage05-play/MEMORY.md
 2. 对比关闭 MCP 的纯本地模式：
 
 ```bash
-npm run stage:05 -- --memory-dir /tmp/stage05-play --no-mcp
+npm run harness:05 -- --memory-dir /tmp/stage05-play --no-mcp
 ```
 
 3. 如果你有其他遵循标准 stdio 协议的外部 MCP Server，也可以直接通过 `--mcp-cmd` 热替换接入，无需改写任何一行 Agent 代码：
 
 ```bash
-npm run stage:05 -- --memory-dir /tmp/stage05-play --mcp-cmd "npx tsx stages/05-memory-skills/demo-mcp-server.ts"
+npm run harness:05 -- --memory-dir /tmp/stage05-play --mcp-cmd "npx tsx harness/05-memory-skills/demo-mcp-server.ts"
 ```
 
 ## 本节暴露的新问题（通往 Stage 06）
@@ -293,4 +293,4 @@ npm run stage:05 -- --memory-dir /tmp/stage05-play --mcp-cmd "npx tsx stages/05-
 1. **单一上下文通道迅速拥堵**：探索过程中产生的几十次文件读取、搜索日志和试错片段全部堆在主对话的 `messages[]` 里，主线目标被大量中间噪声淹没，模型推理质量随之下降。
 2. **串行执行效率低且职责耦合**：多条彼此独立的调研分支只能在同一循环里排队一步步跑，既无法并发加速，也难以给不同子任务施加隔离的工具权限与预算上限。
 
-下一章 [06. 子 Agent 调度与上下文隔离](/06-subagents/)，我们将引入父子 Agent 编排机制：把繁重、嘈杂的探索工作派发给拥有独立上下文窗口的子 Agent 并行执行，只将提炼后的结构化结论回传给主 Agent。
+下一章 [06. 子 Agent 调度与上下文隔离](/harness/06-subagents/)，我们将引入父子 Agent 编排机制：把繁重、嘈杂的探索工作派发给拥有独立上下文窗口的子 Agent 并行执行，只将提炼后的结构化结论回传给主 Agent。

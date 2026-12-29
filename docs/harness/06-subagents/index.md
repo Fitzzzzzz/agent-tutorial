@@ -1,13 +1,13 @@
 # 06. 子 Agent 调度与上下文隔离
 
-> 对应源码：`stages/06-subagents/tools.ts`、`runner.ts`、`orchestrator.ts`、`index.ts`
+> 对应源码：`harness/06-subagents/tools.ts`、`runner.ts`、`orchestrator.ts`、`index.ts`
 
 ## 在这章你会看到什么
 
 主 Agent 不再亲自读取所有长文件，而是将「创建子 Agent」本身当作一个工具（`spawn_subagent`），在同一轮内并发派发多个上下文隔离的只读子 Agent 并行探索不同模块；子 Agent 在独立上下文中消化数万字源码噪声，仅将精炼结论回传主上下文，同时支持最大深度护栏、单分支超时隔离与 `Ctrl+C` 全树级联取消。
 
 ```agent-console
-$ npm run stage:06
+$ npm run harness:06
 Stage 06 Agent 已启动（model: deepseek-flash，maxDepth: 2，maxConcurrency: 3）
 受限工作区：/workspace/agent-tutorial
 内置命令：/roles 查看子 Agent 角色 | /stats 查看隔离统计 | exit 退出（运行中 Ctrl+C 级联取消）
@@ -17,20 +17,20 @@ You > /roles
   - reviewer     [只读]   只读审查子 Agent：聚焦代码/设计风险与边界漏洞，按严重度输出精炼审查结论
   - coordinator  [可委派] 子任务协调员：在未达最大深度前可将宽泛子课题进一步拆解委派给只读子 Agent 并汇总
 
-You > 请并发派发 3 个 researcher 子 Agent，分别调研 stages/03-session-context、stages/04-tools-safety、stages/05-memory-skills 的核心架构设计，最后用简洁对比表格总结三章各自解决的瓶颈与关键模块。
+You > 请并发派发 3 个 researcher 子 Agent，分别调研 harness/03-session-context、harness/04-tools-safety、harness/05-memory-skills 的核心架构设计，最后用简洁对比表格总结三章各自解决的瓶颈与关键模块。
 Agent > 我会同时派发三个 researcher 子 Agent，分别调研每个阶段。
-  [Step 1 Tool] spawn_subagent({"role": "researcher", "task": "调研 stages/03-session-context 目录的核心架构设计..."})
-  [Subagent #1] 启动 role=researcher depth=1 task="调研 stages/03-session-context 目录的核心架构设计..."
-  [Step 1 Tool] spawn_subagent({"role": "researcher", "task": "调研 stages/04-tools-safety 目录的核心架构设计..."})
-  [Subagent #2] 启动 role=researcher depth=1 task="调研 stages/04-tools-safety 目录的核心架构设计..."
-  [Step 1 Tool] spawn_subagent({"role": "researcher", "task": "调研 stages/05-memory-skills 目录的核心架构设计..."})
-  [Subagent #3] 启动 role=researcher depth=1 task="调研 stages/05-memory-skills 目录的核心架构设计..."
-  [Subagent #2] 调用 list_dir({"dirPath": "stages/04-tools-safety"})
-  [Subagent #1] 调用 list_dir({"dirPath": "stages/03-session-context"})
-  [Subagent #3] 调用 list_dir({"dirPath": "stages/05-memory-skills"})
-  [Subagent #2] 调用 read_file({"filePath": "stages/04-tools-safety/registry.ts"})
-  [Subagent #1] 调用 read_file({"filePath": "stages/03-session-context/context.ts"})
-  [Subagent #3] 调用 read_file({"filePath": "stages/05-memory-skills/memory.ts"})
+  [Step 1 Tool] spawn_subagent({"role": "researcher", "task": "调研 harness/03-session-context 目录的核心架构设计..."})
+  [Subagent #1] 启动 role=researcher depth=1 task="调研 harness/03-session-context 目录的核心架构设计..."
+  [Step 1 Tool] spawn_subagent({"role": "researcher", "task": "调研 harness/04-tools-safety 目录的核心架构设计..."})
+  [Subagent #2] 启动 role=researcher depth=1 task="调研 harness/04-tools-safety 目录的核心架构设计..."
+  [Step 1 Tool] spawn_subagent({"role": "researcher", "task": "调研 harness/05-memory-skills 目录的核心架构设计..."})
+  [Subagent #3] 启动 role=researcher depth=1 task="调研 harness/05-memory-skills 目录的核心架构设计..."
+  [Subagent #2] 调用 list_dir({"dirPath": "harness/04-tools-safety"})
+  [Subagent #1] 调用 list_dir({"dirPath": "harness/03-session-context"})
+  [Subagent #3] 调用 list_dir({"dirPath": "harness/05-memory-skills"})
+  [Subagent #2] 调用 read_file({"filePath": "harness/04-tools-safety/registry.ts"})
+  [Subagent #1] 调用 read_file({"filePath": "harness/03-session-context/context.ts"})
+  [Subagent #3] 调用 read_file({"filePath": "harness/05-memory-skills/memory.ts"})
   [Subagent #1] 完成 (6 steps, 4.5s, 内部消化 23568 字符 -> 回传 364 字符)
   [Step 1 Result] [Subagent #1 | role=researcher | depth=1 | 6 steps | 4.5s | 内部消化 23568 字符 -> 回传 364 字符]...
   [Subagent #2] 完成 (6 steps, 22.8s, 内部消化 23757 字符 -> 回传 2643 字符)
@@ -55,7 +55,7 @@ You > exit
 本章源码模块组织如下：
 
 ```text
-stages/06-subagents/
+harness/06-subagents/
 ├── tools.ts             # 受路径沙箱与 AbortSignal 保护的只读探索工具（list_dir / read_file / grep_files）
 ├── runner.ts            # 主/子 Agent 复用的同构无头循环 runAgentLoop() 与并发限流池
 ├── orchestrator.ts      # 角色模板、工具裁剪、maxDepth 双重护栏、AbortSignal 级联与隔离统计
@@ -119,26 +119,26 @@ flowchart LR
 
 子 Agent 大多执行只读调研或审查任务，授予写文件或 Shell 能力既不必要也危险。`createReadOnlyTools()` 仅暴露 `list_dir`、`read_file`（支持 1-indexed 行号切片以精准读取关键函数）与 `grep_files`（支持正则自动降级字面量搜索），所有工具均复用路径沙箱（防 `..`、前缀碰撞、软链逃逸与 `.env`/`.git` 敏感文件）并在每次 I/O 前响应 `AbortSignal`：
 
-<<< @/../stages/06-subagents/tools.ts#readonly-tools
+<<< @/../harness/06-subagents/tools.ts#readonly-tools
 
 ### 2. 并发限流池与同构无头 `runAgentLoop`
 
 为了让多个 `tool_calls` 既能并行提速又不打爆上游 API 并发配额，`mapWithConcurrency()` 用固定数量的工作协程消费任务队列，同时保证返回数组与输入顺序严格一致（确保 `role: "tool"` 顺序与 `assistant.tool_calls` 对齐）：
 
-<<< @/../stages/06-subagents/runner.ts#concurrency-pool
+<<< @/../harness/06-subagents/runner.ts#concurrency-pool
 
 `runAgentLoop()` 是整章的核心无头内核——它不直接依赖 `OpenAI` 实例、不耦合终端打印，而是接收外部注入的 `llmCall(messages, tools, signal)` 函数。这一设计带来了三大收益：
 - **主/子 Agent 完全同构**：主 Agent 注入流式 `llmCall`，子 Agent 注入非流式 `llmCall` 避免并发刷屏，其余逻辑一行不重复。
 - **单分支故障隔离**：`executeOneTool()` 捕获单个工具或子 Agent 的异常并转为文本，绝不让单个失败拖垮同轮其他兄弟分支。
 - **最后一步强制收口（`forceFinalSynthesis`）**：子 Agent 开启此选项后，到达 `step === maxSteps` 时不再传入工具列表，强制模型基于已采集事实输出最终总结，避免前 5 步辛辛苦苦读完源码、第 6 步又调了一次工具导致撞熔断颗粒无收。
 
-<<< @/../stages/06-subagents/runner.ts#agent-loop
+<<< @/../harness/06-subagents/runner.ts#agent-loop
 
 ### 3. 预设角色模板与 `SubagentOrchestrator`
 
 不同分工的子 Agent 应当遵循最小权限原则：`researcher` 和 `reviewer` 永远只读、禁止再委派；只有 `coordinator` 在尚未触及 `maxDepth` 时才获得 `spawn_subagent` 能力。
 
-<<< @/../stages/06-subagents/orchestrator.ts#subagent-roles
+<<< @/../harness/06-subagents/orchestrator.ts#subagent-roles
 
 `SubagentOrchestrator` 承担四项编排职责：
 1. **双重深度护栏**：`buildToolsForSubagent()` 在 `currentDepth >= maxDepth` 时直接从工具列表摘除 `spawn_subagent`（能力不可见），同时 `spawn()` 入口仍做硬校验拦截越界调用。
@@ -146,13 +146,13 @@ flowchart LR
 3. **`AbortSignal.any` 级联合成 + `finally` 定时器清理**：用可主动清理的 `AbortController + setTimeout` 替代无法主动释放的孤立定时器，通过 `AbortSignal.any([parentSignal, timeoutController.signal])` 合成子信号；中止时通过检查 `parentSignal?.aborted` 精准区分“父级级联取消”与“单子 Agent 自身超时”。
 4. **隔离压缩收益统计**：累计记录 `totalInternalChars`（子上下文消化的原始工具输出总长）与 `totalReturnedChars`（真正进入主上下文的总结长度），量化上下文隔离收益。
 
-<<< @/../stages/06-subagents/orchestrator.ts#subagent-orchestrator
+<<< @/../harness/06-subagents/orchestrator.ts#subagent-orchestrator
 
 ### 4. CLI 生命周期日志与 `Ctrl+C` 级联取消
 
 在 CLI 适配层，每个子 Agent 通过 `onLifecycle` 输出带缩进与序号前缀的紧凑状态行（`[Subagent #N]`），不把多路子 Agent 正文混印到主终端。更重要的是，任务执行期间按下 `Ctrl+C` 不会直接强杀进程，而是触发 `activeTurnController.abort()`，将取消信号沿 `AbortSignal.any` 瞬间传播到主循环与全部在途子 Agent，回滚本轮上下文后干净返回 `You > `：
 
-<<< @/../stages/06-subagents/index.ts#subagent-cli
+<<< @/../harness/06-subagents/index.ts#subagent-cli
 
 ## 动手运行与实验
 
@@ -161,26 +161,26 @@ flowchart LR
 由于 `runAgentLoop()` 与 `SubagentOrchestrator` 均支持注入确定性 Mock `llmCall`，你可以毫秒级验证并发限流、单分支超时隔离、深度双重护栏与多层 `AbortSignal` 级联取消：
 
 ```bash
-npm run test:stage06
+npm run test:harness06
 ```
 
 ### 实验 1：并发派发多子 Agent 调研本仓库 + 查看隔离压缩比
 
 ```bash
-npm run stage:06
+npm run harness:06
 ```
 
 在终端中依次执行：
 1. 输入 `/roles` 查看预设角色及 `[只读]` / `[可委派]` 边界。
 2. 输入跨阶段调研指令：
-   `请并发派发 3 个 researcher 子 Agent，分别调研 stages/03-session-context、stages/04-tools-safety、stages/05-memory-skills 的核心架构设计，最后用对比表格总结三章各自解决的瓶颈与关键模块。`
+   `请并发派发 3 个 researcher 子 Agent，分别调研 harness/03-session-context、harness/04-tools-safety、harness/05-memory-skills 的核心架构设计，最后用对比表格总结三章各自解决的瓶颈与关键模块。`
 3. 观察 Step 1 中 `#1`、`#2`、`#3` 并发交错读取文件并各自收口；完成后输入 `/stats`，查看「内部消化字符数」与「主上下文回传字符数」之间的真实隔离压缩比（通常可隔离 90% 以上的探索噪声）。
 
 ### 实验 2：体验最大递归深度护栏
 
 ```bash
 # 把最大深度收紧到 1（禁止任何子 Agent 再派发孙子 Agent）
-npm run stage:06 -- --max-depth 1 --max-concurrency 2
+npm run harness:06 -- --max-depth 1 --max-concurrency 2
 ```
 
 尝试让主 Agent 派发 `coordinator` 子 Agent 并要求它再拆分子任务，观察到达 `depth=1 === maxDepth` 时 `spawn_subagent` 已被自动剔除，子 Agent 会直接用只读工具完成并收口。
@@ -199,4 +199,4 @@ npm run stage:06 -- --max-depth 1 --max-concurrency 2
 2. **共享运行时沉淀**：前六章各自自包含以利教学，现在是时候将成熟的核心运行时提炼进 `src/`，形成真正可复用的 Mini Agent SDK。
 3. **缺少可观测 Trace 与自动化回归评测**：随着 Prompt、工具、压缩与子 Agent 编排越来越复杂，必须引入结构化 Trace 日志与 `evals/` 自动化回归评测集，让每次迭代都有量化依据。
 
-最后一章 [07. 事件流、GUI 与可观测评测](/07-ui-and-observability/)，我们将完成整个工程体系的终局收口。
+最后一章 [07. 事件流、GUI 与可观测评测](/harness/07-ui-and-observability/)，我们将完成整个工程体系的终局收口。

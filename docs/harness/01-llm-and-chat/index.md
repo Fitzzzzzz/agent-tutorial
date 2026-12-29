@@ -1,13 +1,13 @@
 # 01. LLM API 与多轮 Chatbot
 
-> 对应源码：`stages/01-chatbot/index.ts`
+> 对应源码：`harness/01-chatbot/index.ts`
 
 ## 在这章你会看到什么
 
 跑通一个 60 行左右的终端多轮流式对话程序：它能记住前几轮聊过的内容，但一旦问到本地项目文件就无能为力。
 
 ```agent-console
-$ npm run stage:01
+$ npm run harness:01
 Stage 01 Chatbot 已启动（model: deepseek-flash），输入 exit 退出。
 
 You > 记住我是前端工程师，正在从零学习写 AI Agent。
@@ -37,7 +37,7 @@ You > exit
 sequenceDiagram
   autonumber
   actor User as 用户
-  participant Bot as 本地 Chatbot (stages/01)
+  participant Bot as 本地 Chatbot (harness/01)
   participant LLM as 远端大模型 API
 
   Note over Bot: 初始化 messages = [system]
@@ -67,21 +67,21 @@ sequenceDiagram
 
 通过 `baseURL` 环境变量即可无缝切换 OpenAI、DeepSeek、通义千问、OpenRouter 或本地 Ollama：
 
-<<< @/../stages/01-chatbot/index.ts#client-setup
+<<< @/../harness/01-chatbot/index.ts#client-setup
 
 ### 2. 无状态多轮对话循环
 
 每一轮都把完整的 `messages` 发送给模型，并将流式拼接出的回复再 `push` 回 `messages`：
 
-<<< @/../stages/01-chatbot/index.ts#chat-loop
+<<< @/../harness/01-chatbot/index.ts#chat-loop
 
 ## 动手运行
 
 ```bash
 # 确保已复制 .env.example 为 .env 并填入 LLM_API_KEY
-npm run stage:01
+npm run harness:01
 ```
 
 ## 本节局限性（为什么它还不是 Agent？）
 
-就像开头终端示例里展示的那样，一旦问它本地文件或命令结果，它要么拒绝、要么编造。因为它只有「语言推理」能力，缺少**感知外部环境并采取行动的闭环**——这正是下一章 [02. 最小 Agent Loop](/02-agent-loop/) 要解决的质变点。
+就像开头终端示例里展示的那样，一旦问它本地文件或命令结果，它要么拒绝、要么编造。因为它只有「语言推理」能力，缺少**感知外部环境并采取行动的闭环**——这正是下一章 [02. 最小 Agent Loop](/harness/02-agent-loop/) 要解决的质变点。

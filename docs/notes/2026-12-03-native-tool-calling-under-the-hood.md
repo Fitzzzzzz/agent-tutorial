@@ -1,7 +1,7 @@
 # 原生 Tool Calling 的底层原理：为什么它和手工拼 Prompt 不一样？
 
 - **日期**：2026-12-03
-- **起因**：在写完 Stage 02 的 [`callLLMWithStream`](/02-agent-loop/) 后产生的两个连环问题：
+- **起因**：在写完 Stage 02 的 [`callLLMWithStream`](/harness/02-agent-loop/) 后产生的两个连环问题：
   1. 调用模型时要把 `toolDefinitions` 传过去，模型会返回 `tool_calls`——这是不是说明大模型在训练时就学过工具调用？老模型是不是不支持？
   2. 既然推理网关底层也是把 `tools` 拼进提示词，那它和我们在 System Prompt 里手工写 `<tool_call>` 约定有什么本质区别？
 

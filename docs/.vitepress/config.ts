@@ -15,6 +15,7 @@ export default withMermaid({
   description: '用 TypeScript 从零构建 AI Agent：学习笔记、架构设计与渐进式实战教程',
   base: process.env.VITEPRESS_BASE || '/',
   lastUpdated: true,
+  srcExclude: ['superpowers/**'],
 
   markdown: {
     languages: [agentConsoleGrammar],
@@ -80,15 +81,15 @@ export default withMermaid({
           ],
         },
         {
-          text: '渐进实战路线',
+          text: '第 1 篇：Harness 客户端渐进实战',
           items: [
-            { text: '01. LLM API 与多轮 Chatbot', link: '/01-llm-and-chat/' },
-            { text: '02. 最小 Agent Loop', link: '/02-agent-loop/' },
-            { text: '03. 上下文工程与会话持久化', link: '/03-context-and-session/' },
-            { text: '04. 工具系统与安全边界', link: '/04-tools-and-safety/' },
-            { text: '05. 长期记忆与能力扩展', link: '/05-memory-and-extensions/' },
-            { text: '06. 子 Agent 调度与上下文隔离', link: '/06-subagents/' },
-            { text: '07. 事件流、GUI 与可观测评测', link: '/07-ui-and-observability/' },
+            { text: '01. LLM API 与多轮 Chatbot', link: '/harness/01-llm-and-chat/' },
+            { text: '02. 最小 Agent Loop', link: '/harness/02-agent-loop/' },
+            { text: '03. 上下文工程与会话持久化', link: '/harness/03-context-and-session/' },
+            { text: '04. 工具系统与安全边界', link: '/harness/04-tools-and-safety/' },
+            { text: '05. 长期记忆与能力扩展', link: '/harness/05-memory-and-extensions/' },
+            { text: '06. 子 Agent 调度与上下文隔离', link: '/harness/06-subagents/' },
+            { text: '07. 事件流、GUI 与可观测评测', link: '/harness/07-ui-and-observability/' },
           ],
         },
       ],

@@ -1,13 +1,13 @@
 # 02. 最小 Agent Loop
 
-> 对应源码：`stages/02-mini-agent/index.ts`、`stages/02-mini-agent/tools.ts`
+> 对应源码：`harness/02-mini-agent/index.ts`、`harness/02-mini-agent/tools.ts`
 
 ## 在这章你会看到什么
 
 模型不再只是“动嘴聊天”，而是会自主决定调用本地工具、并行采集信息，甚至在工具报错后自动换方案排查：
 
 ```agent-console
-$ npm run stage:02
+$ npm run harness:02
 Stage 02 Mini Agent 已启动（model: deepseek-flash，工具数: 3），输入 exit 退出。
 
 You > 帮我看一下 package.json 的版本号，以及最近一次 git commit 做了什么
@@ -29,7 +29,7 @@ You > exit
 
 ## 上一章的瓶颈是什么？
 
-在 [01. LLM API 与多轮 Chatbot](/01-llm-and-chat/) 中，每次用户提问只对应 1 次 LLM 请求，程序只能“你问一句、模型答一句”。由于模型看不到本地文件系统，也无法执行命令，遇到真实工程问题只能靠猜。
+在 [01. LLM API 与多轮 Chatbot](/harness/01-llm-and-chat/) 中，每次用户提问只对应 1 次 LLM 请求，程序只能“你问一句、模型答一句”。由于模型看不到本地文件系统，也无法执行命令，遇到真实工程问题只能靠猜。
 
 本章跨过 **Chatbot → Agent** 最核心的分水岭：**把模型放进一个 `while` 循环里，并赋予它调用工具（Tool Calling）的能力**。
 
@@ -115,13 +115,13 @@ flowchart LR
 
 通过 JSON Schema 告诉模型有哪些能力、何时使用、需要什么参数：
 
-<<< @/../stages/02-mini-agent/tools.ts#tool-schemas
+<<< @/../harness/02-mini-agent/tools.ts#tool-schemas
 
 ### 2. 工具执行器与错误自愈
 
 工程实战里极其重要的一条原则：**工具参数解析失败或执行报错时，不要让进程崩溃**，而是把可读的错误文本返回给模型。这样模型能看到失败原因，并在下一轮循环中自己修正参数：
 
-<<< @/../stages/02-mini-agent/tools.ts#tool-executor
+<<< @/../harness/02-mini-agent/tools.ts#tool-executor
 
 ### 3. 流式输出下拼接 `tool_calls`（常见工程坑）
 
@@ -145,18 +145,18 @@ toolCallMap.get(0) = {
 
 对应实现：
 
-<<< @/../stages/02-mini-agent/index.ts#stream-with-tools
+<<< @/../harness/02-mini-agent/index.ts#stream-with-tools
 
 ### 4. 核心 Agent Loop 与熔断
 
 一个 `for (step = 1..MAX_STEPS)` 循环就构成了 Agent 最本质的心跳：
 
-<<< @/../stages/02-mini-agent/index.ts#agent-loop
+<<< @/../harness/02-mini-agent/index.ts#agent-loop
 
 ## 动手运行
 
 ```bash
-npm run stage:02
+npm run harness:02
 ```
 
 推荐依次测试下面 3 个问题，直观感受 Agent Loop 的多步推理与自愈能力：
@@ -169,6 +169,6 @@ npm run stage:02
 
 跑完几个复杂问题后，你会立刻发现 3 个生产级痛点：
 
-1. **进程一关，历史全丢**：重启后完全不记得刚才聊过什么；且连续读取大文件会迅速把 `messages` 撑爆上下文窗口 → 下一章 [03. 上下文工程与会话持久化](/03-context-and-session/) 解决。
-2. **`run_command` 裸奔风险太大**：现在模型如果决定执行 `rm -rf ...`，代码会毫不犹豫直接执行！必须引入**权限分级与人机确认（HITL）** → 第 4 章 [04. 工具系统与安全边界](/04-tools-and-safety/) 解决。
+1. **进程一关，历史全丢**：重启后完全不记得刚才聊过什么；且连续读取大文件会迅速把 `messages` 撑爆上下文窗口 → 下一章 [03. 上下文工程与会话持久化](/harness/03-context-and-session/) 解决。
+2. **`run_command` 裸奔风险太大**：现在模型如果决定执行 `rm -rf ...`，代码会毫不犹豫直接执行！必须引入**权限分级与人机确认（HITL）** → 第 4 章 [04. 工具系统与安全边界](/harness/04-tools-and-safety/) 解决。
 3. **工具代码和终端 `console.log` 耦合在一起**：后面想接 Web GUI 会很难拆 → 第 7 章统一抽象事件流。
