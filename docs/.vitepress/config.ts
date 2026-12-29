@@ -96,6 +96,12 @@ export default withMermaid({
             { text: '07. 事件流、GUI 与可观测评测', link: '/harness/07-ui-and-observability/' },
           ],
         },
+        {
+          text: '第 2 篇：推理网关渐进实战',
+          items: [
+            { text: '01. 本地推理引擎与最小透明代理', link: '/gateway/01-minimal-proxy/' },
+          ],
+        },
       ],
     },
 

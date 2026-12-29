@@ -149,6 +149,93 @@ function buildBaseLog(params: {
   };
 }
 
+// #region sse-passthrough-core
+function createCascadeAbortController(
+  res: http.ServerResponse,
+  timeoutMs: number,
+): {
+  controller: AbortController;
+  isClientAborted: () => boolean;
+  isTimedOut: () => boolean;
+  markClientAborted: () => void;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let clientAborted = false;
+  let timedOut = false;
+
+  const markClientAborted = () => {
+    clientAborted = true;
+    controller.abort(new Error('client_aborted'));
+  };
+
+  // 必须监听 res.close（而非 req.close）：POST 请求体读完时 req 就会触发 close
+  const onClientClose = () => {
+    if (!res.writableEnded && !timedOut) {
+      markClientAborted();
+    }
+  };
+  res.on('close', onClientClose);
+
+  const timeoutHandle = setTimeout(() => {
+    if (!clientAborted) {
+      timedOut = true;
+      controller.abort(new Error('gateway_timeout'));
+    }
+  }, timeoutMs);
+
+  return {
+    controller,
+    isClientAborted: () => clientAborted,
+    isTimedOut: () => timedOut,
+    markClientAborted,
+    cleanup: () => {
+      clearTimeout(timeoutHandle);
+      res.off('close', onClientClose);
+    },
+  };
+}
+
+async function pipeSseResponse(
+  upstreamBody: ReadableStream<Uint8Array>,
+  res: http.ServerResponse,
+  tap: SseTapParser,
+  requestId: string,
+  onClientDisconnect: () => void,
+): Promise<void> {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-request-id': requestId,
+  });
+  res.flushHeaders();
+
+  const reader = upstreamBody.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      // 先转发、再旁路解析：保证零缓冲直通客户端，同时尊重下游背压
+      const wrote = await writeChunkWithBackpressure(res, value);
+      tap.feed(value);
+      if (!wrote) {
+        onClientDisconnect();
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  tap.flush();
+  if (!res.writableEnded) res.end();
+}
+// #endregion sse-passthrough-core
+
 // #region minimal-proxy-server
 export function createMinimalProxyServer(
   rawConfig: GatewayConfig,
@@ -365,27 +452,8 @@ async function handleChatCompletions(
     forwardedBody.stream_options = { include_usage: true };
   }
 
-  // #region sse-passthrough-core
   // 客户端断连 + 请求超时双源级联取消上游推理
-  const upstreamAbort = new AbortController();
-  let clientAborted = false;
-  let timedOut = false;
-
-  const onClientClose = () => {
-    if (!res.writableEnded && !timedOut) {
-      clientAborted = true;
-      upstreamAbort.abort(new Error('client_aborted'));
-    }
-  };
-  res.on('close', onClientClose);
-
-  const timeoutHandle = setTimeout(() => {
-    if (!clientAborted) {
-      timedOut = true;
-      upstreamAbort.abort(new Error('gateway_timeout'));
-    }
-  }, config.requestTimeoutMs);
-
+  const cascade = createCascadeAbortController(res, config.requestTimeoutMs);
   const tap = new SseTapParser({ startedAtMs: startedAt, now: nowFn });
   let statusCode = 502;
 
@@ -394,7 +462,7 @@ async function handleChatCompletions(
       method: 'POST',
       headers: buildUpstreamHeaders(req, config, requestId, true),
       body: JSON.stringify(forwardedBody),
-      signal: upstreamAbort.signal,
+      signal: cascade.controller.signal,
     });
     statusCode = upstreamRes.status;
 
@@ -432,38 +500,13 @@ async function handleChatCompletions(
       upstreamRes.body !== null;
 
     if (isSseResponse && upstreamRes.body) {
-      res.writeHead(200, {
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
-        connection: 'keep-alive',
-        'x-request-id': requestId,
-      });
-      res.flushHeaders();
-
-      const reader = upstreamRes.body.getReader();
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!value || value.byteLength === 0) continue;
-
-          // 先转发、再旁路解析：保证零缓冲直通客户端
-          const wrote = await writeChunkWithBackpressure(res, value);
-          tap.feed(value);
-          if (!wrote) {
-            clientAborted = true;
-            upstreamAbort.abort(new Error('client_aborted'));
-            await reader.cancel().catch(() => {});
-            break;
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-
-      tap.flush();
-      if (!res.writableEnded) res.end();
-      // #endregion sse-passthrough-core
+      await pipeSseResponse(
+        upstreamRes.body,
+        res,
+        tap,
+        requestId,
+        cascade.markClientAborted,
+      );
 
       const snap = tap.getSnapshot();
       const totalMs = round2(Math.max(0, nowFn() - startedAt));
@@ -485,7 +528,7 @@ async function handleChatCompletions(
         upstreamModel,
         stream: true,
         statusCode: 200,
-        outcome: clientAborted ? 'client_aborted' : 'ok',
+        outcome: cascade.isClientAborted() ? 'client_aborted' : 'ok',
         totalMs,
         ...metrics,
         ...snap.usage,
@@ -545,7 +588,7 @@ async function handleChatCompletions(
         snap.firstTokenAtMs !== null || snap.contentChars > 0 || snap.toolCallCount > 0,
     });
 
-    if (clientAborted) {
+    if (cascade.isClientAborted()) {
       if (!res.writableEnded) res.end();
       logStore.record({
         requestId,
@@ -566,7 +609,7 @@ async function handleChatCompletions(
       return;
     }
 
-    if (timedOut) {
+    if (cascade.isTimedOut()) {
       const message = `Upstream inference timed out after ${config.requestTimeoutMs}ms`;
       sendOpenAIError(res, 504, message, 'gateway_timeout', requestId);
       if (!res.writableEnded) res.end();
@@ -614,8 +657,7 @@ async function handleChatCompletions(
       errorMessage: message,
     });
   } finally {
-    clearTimeout(timeoutHandle);
-    res.off('close', onClientClose);
+    cascade.cleanup();
   }
 }
 // #endregion minimal-proxy-server

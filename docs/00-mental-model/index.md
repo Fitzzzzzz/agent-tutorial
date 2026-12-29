@@ -76,7 +76,7 @@ flowchart LR
 
 | 阶段 | 源码目录 | 核心突破 |
 | :--- | :--- | :--- |
-| 01. 最小透传代理与零缓冲观测 | `gateway/01-minimal-proxy` | OpenAI 兼容代理、零缓冲 SSE 透传、TTFT / TPOT / Token 观测日志 |
+| [01. 本地推理引擎与最小透明代理](/gateway/01-minimal-proxy/) | `gateway/01-minimal-proxy` | OpenAI 兼容代理、零缓冲 SSE 透传、TTFT / TPOT / Token 观测日志 |
 | 02. 多上游路由与容灾熔断 | `gateway/02-routing-resilience` | 模型别名路由、主备 Fallback、超时退避重试与熔断器状态机 |
 | 03. 虚拟 Key 鉴权、限流与预算 | `gateway/03-auth-ratelimit-budget` | 虚拟 API Key 分发、令牌桶 RPM/TPM 限流、多租户成本账本与预算卡控 |
 | 04. Agent-Aware 网关能力 | `gateway/04-agent-aware-gateway` | Prompt Cache 路由亲和、工具调用协议修复、输入输出安全护栏（Guardrails） |
