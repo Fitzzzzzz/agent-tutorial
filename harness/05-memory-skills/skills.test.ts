@@ -97,7 +97,7 @@ describe('SkillRegistry', () => {
     assert.match(missing.buildCatalogPrompt(), /未发现/);
 
     const demoRegistry = new SkillRegistry(
-      path.resolve(process.cwd(), 'stages/05-memory-skills/demo-skills'),
+      path.resolve(process.cwd(), 'harness/05-memory-skills/demo-skills'),
     );
     assert.equal(await demoRegistry.discover(), 2);
     const names = demoRegistry.list().map((s) => s.name);

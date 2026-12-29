@@ -13,7 +13,8 @@
     "types": ["node"]
   },
   "include": [
-    "stages/**/*.ts",
+    "harness/**/*.ts",
+    "gateway/**/*.ts",
     "src/**/*.ts",
     "evals/**/*.ts",
     "docs/.vitepress/**/*.ts"

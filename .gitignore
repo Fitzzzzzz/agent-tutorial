@@ -15,6 +15,7 @@ docs/.vitepress/cache/
 .sessions/
 .memory/
 .traces/
+.gateway-logs/
 
 # Local agent harness skills
 skills/
