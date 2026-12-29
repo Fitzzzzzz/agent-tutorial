@@ -17,6 +17,12 @@
     "test:stage05": "tsx --test stages/05-memory-skills/*.test.ts",
     "stage:06": "tsx stages/06-subagents/index.ts",
     "test:stage06": "tsx --test stages/06-subagents/*.test.ts",
+    "stage:07": "tsx stages/07-event-stream-ui/cli.ts",
+    "stage:07:web": "tsx stages/07-event-stream-ui/web-server.ts",
+    "test:sdk": "tsx --test src/mini-agent/*.test.ts",
+    "test:stage07": "tsx --test stages/07-event-stream-ui/*.test.ts",
+    "eval": "tsx evals/offline.eval.ts",
+    "eval:live": "tsx evals/live.eval.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
