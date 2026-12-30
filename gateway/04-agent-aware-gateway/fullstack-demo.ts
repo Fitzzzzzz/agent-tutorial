@@ -114,7 +114,7 @@ function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): DemoCliOptions {
 
   return {
     help: false,
-    gatewayUrl: gatewayUrl.replace(/\/+$/, ''),
+    gatewayUrl: gatewayUrl.replace(/\/+$/, '').replace(/\/v1$/i, ''),
     apiKey,
     adminKey,
     model,
@@ -221,9 +221,8 @@ async function runFullstackDemo(options: DemoCliOptions): Promise<void> {
   });
 
   console.log('MiniAgent ↔ Gateway 04 全栈联调演示启动');
-  console.log(`  Gateway : ${options.gatewayUrl}/v1`);
-  console.log(`  Model   : ${options.model}`);
-  console.log(`  Session : ${agent.sessionId}`);
+  console.log(`  Upstream: ${options.gatewayUrl}/v1 (model=${options.model})`);
+  console.log(`  Session: ${agent.sessionId}`);
   console.log(`You > ${options.prompt}\n`);
 
   let traceId = '';
@@ -261,11 +260,11 @@ async function runFullstackDemo(options: DemoCliOptions): Promise<void> {
         }
         traceFilePath = ev.tracePath;
         console.log(
-          `\n[Turn End] status=${ev.status} | steps=${ev.steps} | duration=${ev.durationMs}ms | ` +
+          `\n[Trace] status=${ev.status} | steps=${ev.steps} | duration=${ev.durationMs}ms | ` +
             `tokens: in=${ev.totalUsage.promptTokens} out=${ev.totalUsage.completionTokens} cached=${ev.totalUsage.cachedTokens ?? 0}`,
         );
         if (ev.error) {
-          console.error(`[Turn Error] ${ev.error}`);
+          console.error(`[Error] ${ev.error}`);
         }
         break;
       default:

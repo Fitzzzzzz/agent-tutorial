@@ -103,6 +103,7 @@ export default withMermaid({
             { text: '01. 本地推理引擎与最小透明代理', link: '/gateway/01-minimal-proxy/' },
             { text: '02. 多上游路由与容灾熔断', link: '/gateway/02-routing-resilience/' },
             { text: '03. 虚拟 Key 鉴权、限流与预算', link: '/gateway/03-auth-ratelimit-budget/' },
+            { text: '04. Agent-Aware 网关与全栈 SDK', link: '/gateway/04-agent-aware-gateway/' },
           ],
         },
       ],

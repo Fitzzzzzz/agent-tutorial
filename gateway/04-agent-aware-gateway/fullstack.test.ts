@@ -424,6 +424,20 @@ test('Test 1: Full-stack MiniAgent ↔ AgentGatewayServer multi-step tool turn +
       clientRecords.some((r) => r.type === 'tool_call' && r.name === 'read_file'),
     );
 
+    // 校验 /gateway/traces/:traceId 严格要求 Admin Key：无头与租户虚拟 Key 均返回 401
+    const unauthTraceRes = await fetch(
+      `${gwBase}/gateway/traces/${encodeURIComponent(traceId)}`,
+    );
+    assert.equal(unauthTraceRes.status, 401);
+
+    const tenantKeyTraceRes = await fetch(
+      `${gwBase}/gateway/traces/${encodeURIComponent(traceId)}`,
+      {
+        headers: { authorization: `Bearer ${demoVirtualKey}` },
+      },
+    );
+    assert.equal(tenantKeyTraceRes.status, 401);
+
     const serverTraceRes = await fetch(
       `${gwBase}/gateway/traces/${encodeURIComponent(traceId)}`,
       {
