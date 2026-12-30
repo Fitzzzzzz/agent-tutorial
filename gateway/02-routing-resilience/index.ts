@@ -242,10 +242,10 @@ function main(): void {
       }
     }
     console.log(
-      `  熔断配置: failureThreshold=${config.circuitBreaker.failureThreshold}, cooldownMs=${config.circuitBreaker.cooldownMs}ms` +
+      `  熔断: failureThreshold=${config.circuitBreaker.failureThreshold}, cooldownMs=${config.circuitBreaker.cooldownMs}ms` +
         ` | 重试: maxRetries=${config.retry.maxRetriesPerTarget}, baseDelay=${config.retry.baseDelayMs}ms`,
     );
-    console.log(`  日志目录: ${config.logDir ?? '(disabled)'}`);
+    console.log(`  日志目录: ${config.logDir?.trim() || '(disabled)'}`);
     console.log(
       '  观测端点: GET /health | GET /v1/models | GET /gateway/upstreams | GET /gateway/routes | GET /gateway/metrics | GET /gateway/logs',
     );

@@ -80,7 +80,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | [00. 下载与本地部署 Qwen 模型](/gateway/00-local-model-deploy/) | *前置环境准备* | 从 Hugging Face 选型与下载量化 Qwen 权重、剖析权重目录、`mlx_lm.server` / vLLM / Ollama 本地起服与冒烟验证 |
 | [01. 本地推理引擎与最小透明代理](/gateway/01-minimal-proxy/) | `gateway/01-minimal-proxy` | OpenAI 兼容代理、零缓冲 SSE 透传、TTFT / TPOT / Token 观测日志 |
-| 02. 多上游路由与容灾熔断 | `gateway/02-routing-resilience` | 模型别名路由、主备 Fallback、超时退避重试与熔断器状态机 |
+| [02. 多上游路由与容灾熔断](/gateway/02-routing-resilience/) | `gateway/02-routing-resilience` | 模型别名路由、主备 Fallback、超时退避重试与熔断器状态机 |
 | 03. 虚拟 Key 鉴权、限流与预算 | `gateway/03-auth-ratelimit-budget` | 虚拟 API Key 分发、令牌桶 RPM/TPM 限流、多租户成本账本与预算卡控 |
 | 04. Agent-Aware 网关能力 | `gateway/04-agent-aware-gateway` | Prompt Cache 路由亲和、工具调用协议修复、输入输出安全护栏（Guardrails） |
 | 05. 底层推理引擎实验室 | `gateway/05-inference-engine-lab` | 接入本地 `mlx-lm` / Ollama / vLLM，实测 Chat Template、KV/Prefix Cache 与 Prefill/Decode 性能归因 |
