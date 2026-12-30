@@ -1,0 +1,60 @@
+{
+  "host": "127.0.0.1",
+  "port": 3100,
+  "logDir": ".gateway-logs",
+  "upstreams": [
+    {
+      "id": "local-qwen-a",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "defaultModel": "Qwen/Qwen3-30B-A3B",
+      "timeoutMs": 90000
+    },
+    {
+      "id": "local-qwen-b",
+      "baseUrl": "http://127.0.0.1:8081/v1",
+      "defaultModel": "Qwen/Qwen3-30B-A3B",
+      "timeoutMs": 90000
+    },
+    {
+      "id": "cloud-deepseek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKey": "${LLM_API_KEY}",
+      "defaultModel": "deepseek-chat",
+      "timeoutMs": 60000
+    }
+  ],
+  "routes": [
+    {
+      "alias": "agent-auto",
+      "targets": [
+        { "upstreamId": "local-qwen-a", "priority": 1, "weight": 3 },
+        { "upstreamId": "local-qwen-b", "priority": 1, "weight": 1 },
+        { "upstreamId": "cloud-deepseek", "priority": 2, "weight": 1 }
+      ]
+    },
+    {
+      "alias": "agent-local",
+      "targets": [
+        { "upstreamId": "local-qwen-a", "priority": 1, "weight": 3 },
+        { "upstreamId": "local-qwen-b", "priority": 1, "weight": 1 }
+      ]
+    },
+    {
+      "alias": "agent-cloud",
+      "targets": [
+        { "upstreamId": "cloud-deepseek", "priority": 1, "weight": 1 }
+      ]
+    }
+  ],
+  "defaultRoute": "agent-auto",
+  "retry": {
+    "maxRetriesPerTarget": 1,
+    "baseDelayMs": 250,
+    "maxDelayMs": 2000,
+    "jitterRatio": 0.2
+  },
+  "circuitBreaker": {
+    "failureThreshold": 3,
+    "cooldownMs": 15000
+  }
+}
