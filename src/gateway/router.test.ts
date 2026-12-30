@@ -308,3 +308,26 @@ test('ModelRouter failover refresh updates pin to new upstream cleanly', () => {
   assert.equal(afterFailover.candidates[1].upstream.id, 'local-a');
   assert.equal(router.getAffinityStats().activeBindings, 1);
 });
+
+test('ModelRouter falls back to safe AffinityConfig defaults when ttlMs or maxEntries are non-finite', () => {
+  const upstreams = makeUpstreams();
+  const routes: RouteRule[] = [
+    {
+      alias: 'agent-auto',
+      targets: [
+        { upstreamId: 'local-a', priority: 1, weight: 1 },
+        { upstreamId: 'local-b', priority: 1, weight: 1 },
+      ],
+    },
+  ];
+  const router = new ModelRouter(upstreams, routes, 'agent-auto', {
+    enabled: true,
+    ttlMs: Number.NaN,
+    maxEntries: Number.POSITIVE_INFINITY,
+  });
+
+  const stats = router.getAffinityStats();
+  assert.equal(stats.enabled, true);
+  assert.equal(stats.ttlMs, 600_000);
+  assert.equal(stats.maxEntries, 1000);
+});

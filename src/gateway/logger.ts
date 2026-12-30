@@ -59,15 +59,23 @@ function emptyTenantMetrics(): TenantMetrics {
 }
 
 function cloneRequestLog(entry: GatewayRequestLog): GatewayRequestLog {
-  return {
-    ...entry,
-    ...(entry.attemptErrors !== undefined
-      ? { attemptErrors: [...entry.attemptErrors] }
-      : {}),
-    ...(entry.guardrailFindings !== undefined
-      ? { guardrailFindings: entry.guardrailFindings.map((f) => ({ ...f })) }
-      : {}),
-  };
+  const cloned: GatewayRequestLog = { ...entry };
+  if (Array.isArray(entry.attemptErrors)) {
+    cloned.attemptErrors = [...entry.attemptErrors];
+  } else {
+    delete cloned.attemptErrors;
+  }
+  if (Array.isArray(entry.guardrailFindings)) {
+    cloned.guardrailFindings = entry.guardrailFindings
+      .filter(
+        (f): f is NonNullable<typeof f> =>
+          f !== null && typeof f === 'object' && !Array.isArray(f),
+      )
+      .map((f) => ({ ...f }));
+  } else {
+    delete cloned.guardrailFindings;
+  }
+  return cloned;
 }
 
 function compareTraceSteps(a: GatewayRequestLog, b: GatewayRequestLog): number {
@@ -83,12 +91,14 @@ function compareTraceSteps(a: GatewayRequestLog, b: GatewayRequestLog): number {
     return stepA - stepB;
   }
 
-  const timeA = Date.parse(a.timestamp);
-  const timeB = Date.parse(b.timestamp);
+  const tsA = typeof a.timestamp === 'string' ? a.timestamp : '';
+  const tsB = typeof b.timestamp === 'string' ? b.timestamp : '';
+  const timeA = Date.parse(tsA);
+  const timeB = Date.parse(tsB);
   if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
     return timeA - timeB;
   }
-  return (a.timestamp ?? '').localeCompare(b.timestamp ?? '');
+  return tsA.localeCompare(tsB);
 }
 
 // #region access-log-store

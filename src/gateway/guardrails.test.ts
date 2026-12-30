@@ -340,3 +340,40 @@ test('formatGuardrailsHeader aggregates counts by category:action and returns un
     'secret:redacted(1),pii:redacted(2)',
   );
 });
+
+test('PII redaction prioritizes email over cn_phone for phone-based email addresses like 13812345678@139.com', () => {
+  const result = inspectInputMessages(
+    [{ role: 'user', content: '请发邮件到 13812345678@139.com 查收。' }],
+    makeConfig({ secretAction: 'off', piiAction: 'redact', injectionAction: 'off' }),
+  );
+
+  assert.equal(result.blocked, false);
+  assert.equal(result.modified, true);
+  assert.equal(
+    (result.messages[0] as { content: string }).content,
+    '请发邮件到 [REDACTED_EMAIL] 查收。',
+  );
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].category, 'pii');
+  assert.equal(result.findings[0].rule, 'email');
+  assert.equal(result.findings[0].count, 1);
+});
+
+test('OutputSecretAuditor preserves prevBoundaryChar across window trim so non-secret ask-... sliced before sk- never false-positives', () => {
+  const auditor = new OutputSecretAuditor(true);
+
+  // Build a 260-char chunk where index 3 is 'a' and index 4 starts 'sk-1234567890abcdefghij1234'.
+  // After trimming to 256 chars, drop = 4, so window[0] lands directly on 'sk-' while 'a' was just before it.
+  const nonSecretToken = 'ask-1234567890abcdefghij1234';
+  const filler = ' '.repeat(260 - 3 - nonSecretToken.length);
+  const firstChunk = 'xyz' + nonSecretToken + filler;
+  assert.equal(firstChunk.length, 260);
+  assert.equal(firstChunk.slice(4, 7), 'sk-');
+
+  auditor.feed(firstChunk);
+  assert.deepEqual(auditor.getFindings(), []);
+
+  // Subsequent feed must see prevBoundaryChar === 'a' before window[0] === 's' and NOT report a false positive
+  auditor.feed(' trailing text after boundary slice');
+  assert.deepEqual(auditor.getFindings(), []);
+});

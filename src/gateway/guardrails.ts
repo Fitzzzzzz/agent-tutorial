@@ -38,8 +38,15 @@ const SECRET_RULES: readonly PatternRule[] = [
   },
 ];
 
-// 注意顺序：18 位身份证放在手机号之前，避免任意长数字边界误判
+// 注意顺序：邮箱放在手机号之前（避免 13812345678@139.com 被半截替换成 [REDACTED_PHONE]@139.com），
+// 18 位身份证放在手机号之前，避免任意长数字边界误判
 const PII_RULES: readonly PatternRule[] = [
+  {
+    rule: 'email',
+    pattern:
+      /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])/g,
+    replacement: '[REDACTED_EMAIL]',
+  },
   {
     rule: 'cn_id_card',
     pattern:
@@ -50,12 +57,6 @@ const PII_RULES: readonly PatternRule[] = [
     rule: 'cn_phone',
     pattern: /(?<!\d)1[3-9]\d{9}(?!\d)/g,
     replacement: '[REDACTED_PHONE]',
-  },
-  {
-    rule: 'email',
-    pattern:
-      /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])/g,
-    replacement: '[REDACTED_EMAIL]',
   },
 ];
 
@@ -335,6 +336,7 @@ export function formatGuardrailsHeader(
 export class OutputSecretAuditor {
   private readonly enabled: boolean;
   private window = '';
+  private prevBoundaryChar = '';
   private windowStartOffset = 0;
   private readonly countedStartsByRule = new Map<string, Set<number>>();
   private readonly countsByRule = new Map<string, number>();
@@ -349,6 +351,8 @@ export class OutputSecretAuditor {
     }
 
     this.window += deltaText;
+    const prefix = this.prevBoundaryChar;
+    const scanText = prefix + this.window;
 
     for (const ruleDef of SECRET_RULES) {
       let seenStarts = this.countedStartsByRule.get(ruleDef.rule);
@@ -358,23 +362,26 @@ export class OutputSecretAuditor {
       }
 
       ruleDef.pattern.lastIndex = 0;
-      let match = ruleDef.pattern.exec(this.window);
+      let match = ruleDef.pattern.exec(scanText);
       while (match !== null) {
-        const absStart = this.windowStartOffset + match.index;
-        if (!seenStarts.has(absStart)) {
-          seenStarts.add(absStart);
-          this.countsByRule.set(
-            ruleDef.rule,
-            (this.countsByRule.get(ruleDef.rule) ?? 0) + 1,
-          );
+        if (match.index >= prefix.length) {
+          const absStart = this.windowStartOffset + (match.index - prefix.length);
+          if (!seenStarts.has(absStart)) {
+            seenStarts.add(absStart);
+            this.countsByRule.set(
+              ruleDef.rule,
+              (this.countsByRule.get(ruleDef.rule) ?? 0) + 1,
+            );
+          }
         }
-        match = ruleDef.pattern.exec(this.window);
+        match = ruleDef.pattern.exec(scanText);
       }
       ruleDef.pattern.lastIndex = 0;
     }
 
     if (this.window.length > OUTPUT_OVERLAP_CHARS) {
       const drop = this.window.length - OUTPUT_OVERLAP_CHARS;
+      this.prevBoundaryChar = this.window[drop - 1] ?? '';
       this.window = this.window.slice(drop);
       this.windowStartOffset += drop;
 

@@ -142,8 +142,12 @@ export class ModelRouter {
     this.affinity = affinity
       ? {
           enabled: Boolean(affinity.enabled),
-          ttlMs: Math.max(1, Math.floor(affinity.ttlMs)),
-          maxEntries: Math.max(1, Math.floor(affinity.maxEntries)),
+          ttlMs: Number.isFinite(affinity.ttlMs)
+            ? Math.max(1, Math.floor(affinity.ttlMs))
+            : DEFAULT_AFFINITY_CONFIG.ttlMs,
+          maxEntries: Number.isFinite(affinity.maxEntries)
+            ? Math.max(1, Math.floor(affinity.maxEntries))
+            : DEFAULT_AFFINITY_CONFIG.maxEntries,
         }
       : { ...DEFAULT_AFFINITY_CONFIG };
     this.nowFn = nowFn;
