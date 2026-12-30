@@ -20,20 +20,24 @@ Gateway 05 推理引擎实测压测报告（Live Benchmark）
 [Bench] Suite 1: Prefill Scaling（输入长度扩展 -> TTFT vs Decode 速率）
   Target     |  Status | PromptTok |  Cached |      TTFT |      Prefill |       Decode |     TPOT
   --------------------------------------------------------------------------------------------
-  ~256tok    |     200 |       267 |       0 |   719.1ms |    371.3 t/s |     60.5 t/s |   16.5ms
-  ~1024tok   |     200 |       852 |       0 |  1269.1ms |    671.3 t/s |     60.2 t/s |   16.6ms
-  ~2048tok   |     200 |      1629 |       0 |  2294.9ms |    709.8 t/s |     59.1 t/s |   16.9ms
-  ~4096tok   |     200 |      3179 |       0 |  4684.9ms |    678.6 t/s |     54.6 t/s |   18.3ms
+  ~256tok    |      OK |       267 |       0 |   719.1ms |    371.3 t/s |     60.5 t/s |   16.5ms
+  ~1024tok   |      OK |       852 |       0 |  1269.1ms |    671.3 t/s |     60.2 t/s |   16.6ms
+  ~2048tok   |      OK |      1629 |       0 |  2294.9ms |    709.8 t/s |     59.1 t/s |   16.9ms
+  ~4096tok   |      OK |      3179 |       0 |  4684.9ms |    678.6 t/s |     54.6 t/s |   18.3ms
 [Bench] 结论: TTFT 增长倍率=6.51x | Decode 速率比=0.90x
 
 [Bench] Suite 2: Prefix Cache（Cold Miss vs Warm Hit vs Prefix Bust）
   Case          |  Status | PromptTok | CachedTok | HitRatio |      TTFT |       Decode
   ------------------------------------------------------------------------------------
-  cold_miss     |     200 |      1477 |         0 |     0.0% |  2116.2ms |     59.3 t/s
-  warm_hit      |     200 |      1478 |      1457 |    98.6% |   123.2ms |     61.0 t/s
-  prefix_bust   |     200 |      1502 |         0 |     0.0% |  2077.6ms |     59.8 t/s
+  cold_miss     |      OK |      1477 |         0 |     0.0% |  2116.2ms |     59.3 t/s
+  warm_hit      |      OK |      1478 |      1457 |    98.6% |   123.2ms |     61.0 t/s
+  prefix_bust   |      OK |      1502 |         0 |     0.0% |  2077.6ms |     59.2 t/s
   LCP (warm_hit vs cold_miss)   : ratio=99.2% | lcpChars=6886 | firstDiff@6886
+    diffA: "Briefly summarize rule #1 of the Agent Harness i"
+    diffB: "Briefly summarize rule #2 of the Inference Gatew"
   LCP (prefix_bust vs cold_miss): ratio=0.3% | lcpChars=20 | firstDiff@20
+    diffA: "<|im_start|>system\n[run-nonce:6a855ee1]\nYou "
+    diffB: "<|im_start|>system\n[current_time=2026-12-30T"
 [Bench] 结论: Warm Hit 相对 Cold Miss 加速=17.18x | Prefix Bust 相对 Warm Hit 劣化=16.86x
 
 [Bench] Suite 3: Concurrency Scaling & Prefill-Decode Interference
@@ -44,16 +48,16 @@ Gateway 05 推理引擎实测压测报告（Live Benchmark）
   C=4      |   4/4 |  3916.3ms |  2498.1ms |  2498.2ms |        33.1 |        49.0 |    30.9ms
 
   Interference (injectDelay=150ms):
-    baselineShort   : status=200 | TTFT=508.8ms | ITL P50=16.8ms | MaxITL=18.0ms
-    interferedShort : status=200 | TTFT=499.4ms | ITL P50=17.3ms | MaxITL=2675.8ms
-    longPrefill     : status=200 | prompt=2393 | TTFT=3838.4ms
+    baselineShort   : status=OK | TTFT=508.8ms | ITL P50=16.8ms | MaxITL=18.0ms
+    interferedShort : status=OK | TTFT=499.4ms | ITL P50=17.3ms | MaxITL=2675.8ms
+    longPrefill     : status=OK | prompt=2393 | TTFT=3838.4ms
 [Bench] 结论: 长 Prefill 注入导致短流 Max ITL 放大倍率=148.40x
 
 [Bench] Suite 4: Thinking / Output Budget（短输出 vs 长推理延迟结构）
   Mode       |   Status | MaxTok | OutTok | Reason/Content |      TTFT |  DecodeMs |   TotalMs | Prefill% |  Decode%
   ------------------------------------------------------------------------------------------------------------------
-  concise    |      200 |     64 |     64 |          328/0 |   268.0ms |  1054.4ms |  1322.4ms |    20.3% |    79.7%
-  deep       |      200 |    384 |    384 |         1362/0 |   342.6ms |  6770.3ms |  7112.9ms |     4.8% |    95.2%
+  concise    |       OK |     64 |     64 |          328/0 |   268.0ms |  1054.4ms |  1322.4ms |    20.3% |    79.7%
+  deep       |       OK |    384 |    384 |         1362/0 |   342.6ms |  6770.3ms |  7112.9ms |     4.8% |    95.2%
 [Bench] 结论: Deep 相对 Concise 总耗时倍率=5.38x（长输出阶段几乎全部由 Decode 显存带宽主导）
 ```
 
@@ -123,7 +127,7 @@ Gateway 05 推理引擎与 Serving 物理实验室（Offline Simulation）
 从这 4 组本机 Qwen4 实测数字里，可以直接提炼出 4 个极具冲击力的底层真相：
 
 1. **Roofline 两相撕裂（Suite 1）**：输入从 `267` Token 扩到 `3179` Token，首字延迟 `TTFT` 暴涨 **`6.51x`**（`719.1ms → 4684.9ms`），Prefill 吞吐在 ~`700 tok/s` 撞上算力天花板（Compute-bound）；而同一台机器上的 Decode 生成速度几乎纹丝不动（`60.5 → 54.6 tok/s`，比值 **`0.90x`**），只受统一内存带宽读取权重与 KV Cache 制约。
-2. **20 字节毁掉 17 倍加速（Suite 2）**：携带 `~1500` Token System Prompt + 2 个 Tools 时，命中 Prefix Cache（`1457/1478 = 98.6%`）将 TTFT 从 `2116.2ms` 压至 **`123.2ms`（17.18x 加速）**；但在 System Prompt 开头第 20 个字节插入一句 `[current_time=2026-12-30T17:00:00Z]` 后，ChatML 公共前缀（LCP）从 `99.2%` 瞬间归零到 **`0.3%`**，缓存命中率跌至 `0.0%`，TTFT 立即劣化 **`16.86x`** 回到 `2077.6ms`！
+2. **头部多一行动态时间戳，毁掉 17 倍加速（Suite 2）**：携带 `~1500` Token System Prompt + 2 个 Tools 时，命中 Prefix Cache（`1457/1478 = 98.6%`）将 TTFT 从 `2116.2ms` 压至 **`123.2ms`（17.18x 加速）**；但在 System Prompt 最开头插入一句 `[current_time=2026-12-30T17:00:00Z]` 后，ChatML 渲染序列在第 20 个字符即发生分叉（`firstDiff@20`），公共前缀（LCP）从 `99.2%` 瞬间归零到 **`0.3%`**，缓存命中率跌至 `0.0%`，TTFT 立即劣化 **`16.86x`** 回到 `2077.6ms`！
 3. **一次长 Prefill 让旁路流式吐字“卡死” 2.68 秒（Suite 3）**：单条短流在无干扰时 `MaxITL = 18.0ms`（丝滑 58 tok/s）；但在其吐字 150ms 后向同一台引擎注入一条 `2393` Token 的长上下文 Prefill（`TTFT = 3838.4ms`），短流的单字间隔尖峰 `MaxITL` 暴涨到 **`2675.8ms`（148.40x 卡顿尖峰）**——这就是共置（Colocated）引擎上最典型的 Prefill-Decode 抢占干扰。
 4. **Thinking 模型的隐形陷阱（Suite 4）**：`concise (max_tokens=64)` 到 `deep (max_tokens=384)` 总耗时放大 **`5.38x`**，其中 `95.2%` 的时间全花在串行 Decode 上；更关键的是实测暴露出的 **`Reason/Content = 328/0` 与 `1362/0`**——像 Qwen4 这类自带深度思考链的模型，如果业务侧直接把 `max_tokens` 设得过小而不单独管理思考预算，模型会把 **100% 的 `max_tokens` 全部耗在 `reasoning_content` 里，最终向用户返回 0 个字符的 `content`！** 这在生产 Agent 里会直接表现为“空白回复”或“Tool Call JSON 被腰斩”。
 
@@ -266,7 +270,7 @@ flowchart TB
 
 ### 3. PagedAttention + Copy-on-Write 物理显存分配器（`gateway/05-inference-engine-lab/kv-cache-sim.ts`）
 
-`PagedKvAllocator` 用不足 350 行清晰 TypeScript 实现了现代推理引擎显存管理的全部核心原语：以 16 Token 为粒度维护物理块池与 `prefixIndex` 哈希表；通过 `refCount` 实现多子 Agent 零拷贝共享前缀块；在向 `refCount > 1` 的未满尾块追加私有 Token 前执行 **Copy-on-Write 分裂**；任何一步遇到显存不足时执行**全量原子回滚**（释放已申请块并恢复计数器），绝不泄漏孤儿物理块：
+`PagedKvAllocator` 用约 350 行清晰 TypeScript 实现了现代推理引擎显存管理的全部核心原语：以 16 Token 为粒度维护物理块池与 `prefixIndex` 哈希表；通过 `refCount` 实现多子 Agent 零拷贝共享前缀块；在向 `refCount > 1` 的未满尾块追加私有 Token 前执行 **Copy-on-Write 分裂**；任何一步遇到显存不足时执行**全量原子回滚**（释放已申请块并恢复计数器），绝不泄漏孤儿物理块：
 
 <<< @/../gateway/05-inference-engine-lab/kv-cache-sim.ts#paged-kv-allocator
 
