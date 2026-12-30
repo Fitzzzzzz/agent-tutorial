@@ -39,8 +39,13 @@ const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_RETRY_MAX_MS = 2_000;
 const DEFAULT_RETRY_JITTER_RATIO = 0.2;
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
-const WILDCARD_HOSTS = new Set(['0.0.0.0', '::']);
+const LOCAL_EQUIVALENT_HOSTS = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '0.0.0.0',
+  '::',
+]);
 const ENV_PLACEHOLDER_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 function normalizeHostname(host: string): string {
@@ -77,53 +82,67 @@ function normalizeBaseUrl(raw: string, fieldName: string): string {
 }
 
 function parsePort(
-  raw: string | number | undefined,
+  raw: unknown,
   fallback: number,
   source: string,
+  minPort = 0,
 ): number {
   if (raw === undefined || raw === '') return fallback;
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    throw new Error(
+      `${source} 必须是 ${minPort}..65535 的整数，实际收到: ${String(raw)}`,
+    );
+  }
   const num = typeof raw === 'number' ? raw : Number(raw.trim());
   if (
     (typeof raw === 'string' && !/^\d+$/.test(raw.trim())) ||
     !Number.isInteger(num) ||
-    num < 0 ||
+    num < minPort ||
     num > 65535
   ) {
-    throw new Error(`${source} 必须是 0..65535 的整数，实际收到: ${raw}`);
+    throw new Error(
+      `${source} 必须是 ${minPort}..65535 的整数，实际收到: ${String(raw)}`,
+    );
   }
   return num;
 }
 
 function parsePositiveInt(
-  raw: string | number | undefined,
+  raw: unknown,
   fallback: number,
   source: string,
 ): number {
   if (raw === undefined || raw === '') return fallback;
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    throw new Error(`${source} 必须是正整数，实际收到: ${String(raw)}`);
+  }
   const num = typeof raw === 'number' ? raw : Number(raw.trim());
   if (
     (typeof raw === 'string' && !/^\d+$/.test(raw.trim())) ||
     !Number.isInteger(num) ||
     num <= 0
   ) {
-    throw new Error(`${source} 必须是正整数，实际收到: ${raw}`);
+    throw new Error(`${source} 必须是正整数，实际收到: ${String(raw)}`);
   }
   return num;
 }
 
 function parseNonNegativeInt(
-  raw: string | number | undefined,
+  raw: unknown,
   fallback: number,
   source: string,
 ): number {
   if (raw === undefined || raw === '') return fallback;
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    throw new Error(`${source} 必须是非负整数，实际收到: ${String(raw)}`);
+  }
   const num = typeof raw === 'number' ? raw : Number(raw.trim());
   if (
     (typeof raw === 'string' && !/^\d+$/.test(raw.trim())) ||
     !Number.isInteger(num) ||
     num < 0
   ) {
-    throw new Error(`${source} 必须是非负整数，实际收到: ${raw}`);
+    throw new Error(`${source} 必须是非负整数，实际收到: ${String(raw)}`);
   }
   return num;
 }
@@ -181,13 +200,9 @@ export function isSelfLoopUrl(
   }
 
   if (
-    WILDCARD_HOSTS.has(gwHost) &&
-    (LOOPBACK_HOSTS.has(targetHost) || WILDCARD_HOSTS.has(targetHost))
+    LOCAL_EQUIVALENT_HOSTS.has(gwHost) &&
+    LOCAL_EQUIVALENT_HOSTS.has(targetHost)
   ) {
-    return true;
-  }
-
-  if (LOOPBACK_HOSTS.has(gwHost) && LOOPBACK_HOSTS.has(targetHost)) {
     return true;
   }
 
@@ -258,22 +273,41 @@ export function buildConfigFromEnv(
   let hasLocal = false;
   let hasCloud = false;
 
-  // 1. 本地推理引擎（mlx-lm / vLLM / Ollama 等 OpenAI 兼容端点）
+  // 1. 本地推理引擎（支持 G1 的 GATEWAY_UPSTREAM_*，以及 mlx-lm 的 LOCAL_MODEL_PATH / LOCAL_ENGINE_*）
+  const gatewayUpstreamUrl = env.GATEWAY_UPSTREAM_URL?.trim() || '';
+  const gatewayUpstreamModel = env.GATEWAY_UPSTREAM_MODEL?.trim() || '';
+  const gatewayUpstreamApiKey =
+    env.GATEWAY_UPSTREAM_API_KEY?.trim() || undefined;
   const localModelPath = env.LOCAL_MODEL_PATH?.trim() || '';
   const localHostEnv = env.LOCAL_ENGINE_HOST?.trim() || '';
   const localPortEnv = env.LOCAL_ENGINE_PORT?.trim() || '';
 
-  if (localModelPath || localHostEnv || localPortEnv) {
-    const localHost = localHostEnv || DEFAULT_LOCAL_ENGINE_HOST;
-    const localPort = parsePort(
-      localPortEnv || undefined,
-      DEFAULT_LOCAL_ENGINE_PORT,
-      'LOCAL_ENGINE_PORT',
-    );
-    const localBaseUrl = normalizeBaseUrl(
-      `http://${formatHostForUrl(localHost)}:${localPort}/v1`,
-      'LOCAL_ENGINE',
-    );
+  if (
+    gatewayUpstreamUrl ||
+    gatewayUpstreamModel ||
+    localModelPath ||
+    localHostEnv ||
+    localPortEnv
+  ) {
+    let localBaseUrl: string;
+    if (gatewayUpstreamUrl) {
+      localBaseUrl = normalizeBaseUrl(
+        gatewayUpstreamUrl,
+        'GATEWAY_UPSTREAM_URL',
+      );
+    } else {
+      const localHost = localHostEnv || DEFAULT_LOCAL_ENGINE_HOST;
+      const localPort = parsePort(
+        localPortEnv || undefined,
+        DEFAULT_LOCAL_ENGINE_PORT,
+        'LOCAL_ENGINE_PORT',
+        1,
+      );
+      localBaseUrl = normalizeBaseUrl(
+        `http://${formatHostForUrl(localHost)}:${localPort}/v1`,
+        'LOCAL_ENGINE',
+      );
+    }
 
     if (isSelfLoopUrl(localBaseUrl, host, port)) {
       warnings.push(
@@ -283,7 +317,8 @@ export function buildConfigFromEnv(
       upstreams.push({
         id: 'local-qwen',
         baseUrl: localBaseUrl,
-        defaultModel: localModelPath || 'local-model',
+        ...(gatewayUpstreamApiKey ? { apiKey: gatewayUpstreamApiKey } : {}),
+        defaultModel: localModelPath || gatewayUpstreamModel || 'local-model',
         timeoutMs: parsePositiveInt(
           env.GATEWAY_LOCAL_TIMEOUT_MS,
           DEFAULT_LOCAL_TIMEOUT_MS,
@@ -392,6 +427,7 @@ export function buildConfigFromEnv(
     warnings,
   };
 }
+// #endregion hybrid-config
 
 /**
  * 从自定义 JSON 配置文件加载多上游与权重路由表，支持 ${ENV_VAR} 占位符展开与全量合法性校验。
@@ -435,7 +471,7 @@ export function loadConfigFromFile(
     overrides.port !== undefined
       ? parsePort(overrides.port, DEFAULT_PORT, 'overrides.port')
       : doc.port !== undefined
-        ? parsePort(doc.port as string | number, DEFAULT_PORT, 'config.port')
+        ? parsePort(doc.port, DEFAULT_PORT, 'config.port')
         : parsePort(env.GATEWAY_PORT, DEFAULT_PORT, 'GATEWAY_PORT');
 
   const logDir =
@@ -445,65 +481,94 @@ export function loadConfigFromFile(
         ? doc.logDir.trim()
         : env.GATEWAY_LOG_DIR?.trim() || DEFAULT_LOG_DIR;
 
-  const rawRetry = (doc.retry && typeof doc.retry === 'object'
-    ? doc.retry
-    : {}) as Record<string, unknown>;
+  if (
+    doc.retry !== undefined &&
+    (!doc.retry || typeof doc.retry !== 'object' || Array.isArray(doc.retry))
+  ) {
+    throw new Error('配置项 retry 必须是对象');
+  }
+  const rawRetry = (
+    doc.retry && typeof doc.retry === 'object' && !Array.isArray(doc.retry)
+      ? doc.retry
+      : {}
+  ) as Record<string, unknown>;
   const retryBaseMs =
     overrides.retryBaseMs !== undefined
       ? parsePositiveInt(overrides.retryBaseMs, DEFAULT_RETRY_BASE_MS, 'overrides.retryBaseMs')
       : rawRetry.baseDelayMs !== undefined
-        ? parsePositiveInt(rawRetry.baseDelayMs as number, DEFAULT_RETRY_BASE_MS, 'retry.baseDelayMs')
+        ? parsePositiveInt(rawRetry.baseDelayMs, DEFAULT_RETRY_BASE_MS, 'retry.baseDelayMs')
         : parsePositiveInt(env.GATEWAY_RETRY_BASE_MS, DEFAULT_RETRY_BASE_MS, 'GATEWAY_RETRY_BASE_MS');
+
+  if (
+    rawRetry.jitterRatio !== undefined &&
+    (typeof rawRetry.jitterRatio !== 'number' ||
+      !Number.isFinite(rawRetry.jitterRatio) ||
+      rawRetry.jitterRatio < 0 ||
+      rawRetry.jitterRatio > 1)
+  ) {
+    throw new Error(
+      `retry.jitterRatio 必须是 0..1 之间的数字，实际收到: ${String(rawRetry.jitterRatio)}`,
+    );
+  }
 
   const retry: RetryPolicy = {
     maxRetriesPerTarget:
       overrides.maxRetries !== undefined
         ? parseNonNegativeInt(overrides.maxRetries, DEFAULT_MAX_RETRIES, 'overrides.maxRetries')
         : rawRetry.maxRetriesPerTarget !== undefined
-          ? parseNonNegativeInt(rawRetry.maxRetriesPerTarget as number, DEFAULT_MAX_RETRIES, 'retry.maxRetriesPerTarget')
+          ? parseNonNegativeInt(rawRetry.maxRetriesPerTarget, DEFAULT_MAX_RETRIES, 'retry.maxRetriesPerTarget')
           : parseNonNegativeInt(env.GATEWAY_MAX_RETRIES, DEFAULT_MAX_RETRIES, 'GATEWAY_MAX_RETRIES'),
     baseDelayMs: retryBaseMs,
     maxDelayMs: Math.max(
       rawRetry.maxDelayMs !== undefined
-        ? parsePositiveInt(rawRetry.maxDelayMs as number, DEFAULT_RETRY_MAX_MS, 'retry.maxDelayMs')
+        ? parsePositiveInt(rawRetry.maxDelayMs, DEFAULT_RETRY_MAX_MS, 'retry.maxDelayMs')
         : parsePositiveInt(env.GATEWAY_RETRY_MAX_MS, DEFAULT_RETRY_MAX_MS, 'GATEWAY_RETRY_MAX_MS'),
       retryBaseMs,
     ),
     jitterRatio:
-      typeof rawRetry.jitterRatio === 'number' &&
-      Number.isFinite(rawRetry.jitterRatio) &&
-      rawRetry.jitterRatio >= 0 &&
-      rawRetry.jitterRatio <= 1
+      typeof rawRetry.jitterRatio === 'number'
         ? rawRetry.jitterRatio
         : DEFAULT_RETRY_JITTER_RATIO,
   };
 
-  const rawCb = (doc.circuitBreaker && typeof doc.circuitBreaker === 'object'
-    ? doc.circuitBreaker
-    : {}) as Record<string, unknown>;
+  if (
+    doc.circuitBreaker !== undefined &&
+    (!doc.circuitBreaker ||
+      typeof doc.circuitBreaker !== 'object' ||
+      Array.isArray(doc.circuitBreaker))
+  ) {
+    throw new Error('配置项 circuitBreaker 必须是对象');
+  }
+  const rawCb = (
+    doc.circuitBreaker &&
+    typeof doc.circuitBreaker === 'object' &&
+    !Array.isArray(doc.circuitBreaker)
+      ? doc.circuitBreaker
+      : {}
+  ) as Record<string, unknown>;
   const circuitBreaker: CircuitBreakerConfig = {
     failureThreshold:
       overrides.cbThreshold !== undefined
         ? parsePositiveInt(overrides.cbThreshold, DEFAULT_CB_THRESHOLD, 'overrides.cbThreshold')
         : rawCb.failureThreshold !== undefined
-          ? parsePositiveInt(rawCb.failureThreshold as number, DEFAULT_CB_THRESHOLD, 'circuitBreaker.failureThreshold')
+          ? parsePositiveInt(rawCb.failureThreshold, DEFAULT_CB_THRESHOLD, 'circuitBreaker.failureThreshold')
           : parsePositiveInt(env.GATEWAY_CB_THRESHOLD, DEFAULT_CB_THRESHOLD, 'GATEWAY_CB_THRESHOLD'),
     cooldownMs:
       overrides.cbCooldownMs !== undefined
         ? parseNonNegativeInt(overrides.cbCooldownMs, DEFAULT_CB_COOLDOWN_MS, 'overrides.cbCooldownMs')
         : rawCb.cooldownMs !== undefined
-          ? parseNonNegativeInt(rawCb.cooldownMs as number, DEFAULT_CB_COOLDOWN_MS, 'circuitBreaker.cooldownMs')
+          ? parseNonNegativeInt(rawCb.cooldownMs, DEFAULT_CB_COOLDOWN_MS, 'circuitBreaker.cooldownMs')
           : parseNonNegativeInt(env.GATEWAY_CB_COOLDOWN_MS, DEFAULT_CB_COOLDOWN_MS, 'GATEWAY_CB_COOLDOWN_MS'),
   };
 
   const requestTimeoutMs =
     doc.requestTimeoutMs !== undefined
-      ? parsePositiveInt(doc.requestTimeoutMs as number, DEFAULT_REQUEST_TIMEOUT_MS, 'requestTimeoutMs')
+      ? parsePositiveInt(doc.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, 'requestTimeoutMs')
       : parsePositiveInt(env.GATEWAY_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, 'GATEWAY_TIMEOUT_MS');
 
   const maxBodyBytes =
     doc.maxBodyBytes !== undefined
-      ? parsePositiveInt(doc.maxBodyBytes as number, DEFAULT_MAX_BODY_BYTES, 'maxBodyBytes')
+      ? parsePositiveInt(doc.maxBodyBytes, DEFAULT_MAX_BODY_BYTES, 'maxBodyBytes')
       : parsePositiveInt(env.GATEWAY_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES, 'GATEWAY_MAX_BODY_BYTES');
 
   // 校验并展开 upstreams
@@ -577,7 +642,7 @@ export function loadConfigFromFile(
     const timeoutMs =
       obj.timeoutMs !== undefined
         ? parsePositiveInt(
-            obj.timeoutMs as number,
+            obj.timeoutMs,
             requestTimeoutMs,
             `upstreams[${i}].timeoutMs`,
           )
@@ -705,4 +770,3 @@ export function loadConfigFromFile(
     warnings: [],
   };
 }
-// #endregion hybrid-config

@@ -23,11 +23,14 @@ function withTempJson(
   }
 }
 
-test('isSelfLoopUrl detects loopback aliases and exact host matches on the gateway port', () => {
+test('isSelfLoopUrl detects symmetric loopback/wildcard hosts, implicit default ports, and exact host matches', () => {
   assert.equal(isSelfLoopUrl('http://127.0.0.1:3100/v1', '127.0.0.1', 3100), true);
   assert.equal(isSelfLoopUrl('http://localhost:3100/v1', '127.0.0.1', 3100), true);
   assert.equal(isSelfLoopUrl('http://[::1]:3100/v1', '127.0.0.1', 3100), true);
   assert.equal(isSelfLoopUrl('http://127.0.0.1:3100/v1', '0.0.0.0', 3100), true);
+  assert.equal(isSelfLoopUrl('http://0.0.0.0:3100/v1', '127.0.0.1', 3100), true);
+  assert.equal(isSelfLoopUrl('http://127.0.0.1/v1', '127.0.0.1', 80), true);
+  assert.equal(isSelfLoopUrl('https://localhost/v1', '127.0.0.1', 443), true);
   assert.equal(isSelfLoopUrl('http://192.168.1.50:3100/v1', '192.168.1.50', 3100), true);
 
   // Different port or external host -> not a self-loop
@@ -176,6 +179,45 @@ test('buildConfigFromEnv works cleanly with ONLY local or ONLY cloud configured'
     ['agent-auto', 'agent-cloud'],
   );
   assert.equal(onlyCloud.config.defaultRoute, 'agent-auto');
+});
+
+test('buildConfigFromEnv supports G1-style GATEWAY_UPSTREAM_URL/MODEL/API_KEY and validates LOCAL_ENGINE_PORT 1..65535', () => {
+  const { config, warnings } = buildConfigFromEnv({
+    GATEWAY_UPSTREAM_URL: 'http://127.0.0.1:11434/v1/',
+    GATEWAY_UPSTREAM_MODEL: 'qwen3:30b',
+    GATEWAY_UPSTREAM_API_KEY: 'sk-local-token',
+  });
+
+  assert.deepEqual(warnings, []);
+  assert.equal(config.upstreams.length, 1);
+  assert.equal(config.upstreams[0].id, 'local-qwen');
+  assert.equal(config.upstreams[0].baseUrl, 'http://127.0.0.1:11434/v1');
+  assert.equal(config.upstreams[0].defaultModel, 'qwen3:30b');
+  assert.equal(config.upstreams[0].apiKey, 'sk-local-token');
+  assert.deepEqual(
+    config.routes.map((r) => r.alias),
+    ['agent-auto', 'agent-local'],
+  );
+
+  // Self-loop guard still applies to GATEWAY_UPSTREAM_URL
+  const loopRes = buildConfigFromEnv({
+    GATEWAY_HOST: '127.0.0.1',
+    GATEWAY_PORT: '3100',
+    GATEWAY_UPSTREAM_URL: 'http://0.0.0.0:3100/v1',
+    GATEWAY_UPSTREAM_MODEL: 'qwen3',
+  });
+  assert.equal(loopRes.config.upstreams.length, 0);
+  assert.ok(loopRes.warnings.some((w) => /local-qwen|self-loop|死循环/i.test(w)));
+
+  // LOCAL_ENGINE_PORT must be in 1..65535
+  assert.throws(
+    () =>
+      buildConfigFromEnv({
+        LOCAL_MODEL_PATH: './models/qwen',
+        LOCAL_ENGINE_PORT: '0',
+      }),
+    /LOCAL_ENGINE_PORT.*1\.\.65535/,
+  );
 });
 
 test('loadConfigFromFile loads valid JSON, expands ${ENV_VAR} placeholders, and applies overrides', () => {
@@ -412,6 +454,77 @@ test('loadConfigFromFile rejects missing env placeholder, malformed JSON, duplic
       assert.throws(
         () => loadConfigFromFile(filePath, {}),
         /死循环|self-loop|loop/i,
+      );
+    },
+  );
+
+  // 9. Null / non-primitive numeric fields & array retry/circuitBreaker throw clean validation Error (not TypeError)
+  withTempJson(
+    JSON.stringify({
+      port: null,
+      upstreams: [
+        { id: 'u1', baseUrl: 'http://127.0.0.1:8080/v1', defaultModel: 'm1' },
+      ],
+      routes: [
+        { alias: 'agent-auto', targets: [{ upstreamId: 'u1', priority: 1, weight: 1 }] },
+      ],
+      defaultRoute: 'agent-auto',
+    }),
+    (filePath) => {
+      assert.throws(
+        () => loadConfigFromFile(filePath, {}),
+        (err: unknown) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /config\.port/i.test(err.message),
+      );
+    },
+  );
+
+  withTempJson(
+    JSON.stringify({
+      upstreams: [
+        {
+          id: 'u1',
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          defaultModel: 'm1',
+          timeoutMs: null,
+        },
+      ],
+      routes: [
+        { alias: 'agent-auto', targets: [{ upstreamId: 'u1', priority: 1, weight: 1 }] },
+      ],
+      defaultRoute: 'agent-auto',
+    }),
+    (filePath) => {
+      assert.throws(
+        () => loadConfigFromFile(filePath, {}),
+        (err: unknown) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /timeoutMs/i.test(err.message),
+      );
+    },
+  );
+
+  withTempJson(
+    JSON.stringify({
+      retry: [],
+      upstreams: [
+        { id: 'u1', baseUrl: 'http://127.0.0.1:8080/v1', defaultModel: 'm1' },
+      ],
+      routes: [
+        { alias: 'agent-auto', targets: [{ upstreamId: 'u1', priority: 1, weight: 1 }] },
+      ],
+      defaultRoute: 'agent-auto',
+    }),
+    (filePath) => {
+      assert.throws(
+        () => loadConfigFromFile(filePath, {}),
+        (err: unknown) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /retry/i.test(err.message),
       );
     },
   );

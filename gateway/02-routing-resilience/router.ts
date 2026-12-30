@@ -175,7 +175,7 @@ export class ModelRouter {
     }
 
     const effectiveWeights = targets.map((t) =>
-      Math.max(1, Math.floor(t.weight)),
+      Number.isFinite(t.weight) ? Math.max(1, Math.floor(t.weight)) : 1,
     );
     let totalWeight = 0;
     let bestIdx = 0;
