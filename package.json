@@ -28,6 +28,10 @@
     "test:gateway02": "tsx --test gateway/02-routing-resilience/*.test.ts",
     "gateway:03": "tsx gateway/03-auth-ratelimit-budget/index.ts",
     "test:gateway03": "tsx --test gateway/03-auth-ratelimit-budget/*.test.ts",
+    "gateway:04": "tsx gateway/04-agent-aware-gateway/index.ts",
+    "gateway:04:demo": "tsx gateway/04-agent-aware-gateway/fullstack-demo.ts",
+    "test:gateway-sdk": "tsx --test src/gateway/*.test.ts",
+    "test:gateway04": "tsx --test gateway/04-agent-aware-gateway/*.test.ts",
     "eval": "tsx evals/offline.eval.ts",
     "eval:live": "tsx evals/live.eval.ts",
     "typecheck": "tsc --noEmit"

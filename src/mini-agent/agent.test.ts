@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { MiniAgent, listTraces, readTrace, type AgentEvent, type LlmStreamFn } from './index.js';
+import {
+  MiniAgent,
+  listTraces,
+  readTrace,
+  type AgentEvent,
+  type LlmCallMetadata,
+  type LlmStreamFn,
+} from './index.js';
 
 describe('MiniAgent headless SDK', () => {
   let workspace: string;
@@ -185,5 +192,64 @@ describe('MiniAgent headless SDK', () => {
       assert.equal(last.status, 'aborted');
     }
     assert.equal(agent2.getMessages().length, 1); // 仅剩 system prompt，已回滚
+  });
+
+  it('propagates consistent traceId, sessionId, and incrementing step metadata across a multi-step turn', async () => {
+    const receivedMeta: Array<LlmCallMetadata | undefined> = [];
+    const provider: LlmStreamFn = async function* (_messages, _tools, _signal, meta) {
+      receivedMeta.push(meta ? { ...meta } : undefined);
+      if (receivedMeta.length === 1) {
+        yield {
+          type: 'tool_calls',
+          toolCalls: [
+            {
+              id: 'm1',
+              type: 'function',
+              function: { name: 'read_file', arguments: JSON.stringify({ filePath: 'hello.txt' }) },
+            },
+          ],
+        };
+        return;
+      }
+      yield { type: 'text_delta', delta: '完成读取' };
+    };
+
+    const agent = new MiniAgent({ workspaceRoot: workspace, provider });
+    assert.ok(agent.sessionId.startsWith('sess-'));
+
+    const events: AgentEvent[] = [];
+    for await (const ev of agent.runTurn('读取 hello.txt 并汇报')) {
+      events.push(ev);
+    }
+
+    const turnStart = events.find((e) => e.type === 'turn_start');
+    assert.ok(turnStart && turnStart.type === 'turn_start');
+    assert.equal(receivedMeta.length, 2);
+
+    assert.deepEqual(receivedMeta[0], {
+      traceId: turnStart.traceId,
+      sessionId: agent.sessionId,
+      step: 1,
+    });
+    assert.deepEqual(receivedMeta[1], {
+      traceId: turnStart.traceId,
+      sessionId: agent.sessionId,
+      step: 2,
+    });
+
+    // 验证自定义 sessionId 透传
+    const customAgent = new MiniAgent({
+      workspaceRoot: workspace,
+      provider: async function* (_messages, _tools, _signal, meta) {
+        assert.equal(meta?.sessionId, 'custom-sess-01');
+        assert.equal(meta?.step, 1);
+        yield { type: 'text_delta', delta: 'ok' };
+      },
+      sessionId: '  custom-sess-01  ',
+    });
+    assert.equal(customAgent.sessionId, 'custom-sess-01');
+    for await (const _ev of customAgent.runTurn('hi')) {
+      // consume stream
+    }
   });
 });

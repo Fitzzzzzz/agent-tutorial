@@ -9,6 +9,7 @@ export type {
 } from './events.js';
 export {
   createOpenAIStreamProvider,
+  type LlmCallMetadata,
   type LlmStreamChunk,
   type LlmStreamFn,
   type Message,

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import type { AgentEvent, ApprovalDecision, TokenUsage, TurnEndStatus } from './events.js';
 import type { LlmStreamFn, Message, ToolCall } from './provider.js';
 import { PolicyEngine } from './security.js';
@@ -7,6 +8,7 @@ import { createTraceId, TraceRecorder } from './trace.js';
 export interface MiniAgentOptions {
   workspaceRoot: string;
   provider: LlmStreamFn;
+  sessionId?: string;
   systemPrompt?: string;
   registry?: ToolRegistry;
   policy?: PolicyEngine;
@@ -47,6 +49,7 @@ function isAbortError(err: unknown): boolean {
  * - 命中 ask 工具时先 yield need_approval 再挂起，由任意前端通过 resolveApproval() 唤醒续跑
  */
 export class MiniAgent {
+  public readonly sessionId: string;
   public readonly workspaceRoot: string;
   public readonly registry: ToolRegistry;
   public readonly policy: PolicyEngine;
@@ -63,6 +66,9 @@ export class MiniAgent {
   private approvalSeq = 0;
 
   constructor(options: MiniAgentOptions) {
+    this.sessionId =
+      options.sessionId?.trim() ||
+      `sess-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     this.workspaceRoot = options.workspaceRoot;
     this.provider = options.provider;
     this.registry = options.registry ?? createBuiltinToolRegistry();
@@ -162,7 +168,11 @@ export class MiniAgent {
         let stepContent = '';
         let toolCalls: ToolCall[] = [];
 
-        for await (const chunk of this.provider(this.messages, openAITools, signal)) {
+        for await (const chunk of this.provider(this.messages, openAITools, signal, {
+          traceId,
+          sessionId: this.sessionId,
+          step,
+        })) {
           if (chunk.type === 'text_delta') {
             stepContent += chunk.delta;
             yield await emit({ type: 'text_delta', delta: chunk.delta });

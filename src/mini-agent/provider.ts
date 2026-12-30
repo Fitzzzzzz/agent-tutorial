@@ -9,10 +9,17 @@ export type LlmStreamChunk =
   | { type: 'tool_calls'; toolCalls: ToolCall[] }
   | { type: 'usage'; usage: TokenUsage };
 
+export interface LlmCallMetadata {
+  traceId?: string;
+  sessionId?: string;
+  step?: number;
+}
+
 export type LlmStreamFn = (
   messages: Message[],
   tools: OpenAI.Chat.Completions.ChatCompletionTool[],
   signal?: AbortSignal,
+  meta?: LlmCallMetadata,
 ) => AsyncIterable<LlmStreamChunk>;
 
 export interface OpenAIProviderOptions {
@@ -27,7 +34,12 @@ export function createOpenAIStreamProvider(options: OpenAIProviderOptions): LlmS
     baseURL: options.baseURL || 'https://api.openai.com/v1',
   });
 
-  return async function* streamFromOpenAI(messages, tools, signal) {
+  return async function* streamFromOpenAI(messages, tools, signal, meta) {
+    const headers: Record<string, string> = {};
+    if (meta?.traceId?.trim()) headers['x-trace-id'] = meta.traceId.trim();
+    if (meta?.sessionId?.trim()) headers['x-session-id'] = meta.sessionId.trim();
+    if (meta?.step !== undefined) headers['x-agent-step'] = String(meta.step);
+
     const stream = await client.chat.completions.create(
       {
         model: options.model,
@@ -36,7 +48,7 @@ export function createOpenAIStreamProvider(options: OpenAIProviderOptions): LlmS
         stream: true,
         stream_options: { include_usage: true },
       },
-      { signal },
+      { signal, ...(Object.keys(headers).length > 0 ? { headers } : {}) },
     );
 
     const toolCallMap = new Map<
