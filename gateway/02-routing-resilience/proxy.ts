@@ -540,6 +540,9 @@ async function pipeSseResponse(
   signal?: AbortSignal,
 ): Promise<void> {
   if (res.destroyed || res.writableEnded || signal?.aborted) {
+    if (!signal?.aborted) {
+      onClientDisconnect();
+    }
     await upstreamBody.cancel().catch(() => {});
     return;
   }
@@ -1117,12 +1120,28 @@ async function handleChatCompletions(
 
       let outcome: GatewayRequestLog['outcome'];
       let errorMessage: string | undefined;
+      let statusCode = 200;
       if (clientAborted) {
         if (permit.probe) breakers.releaseProbe(candidate.upstream.id);
+        statusCode = res.headersSent ? 200 : 499;
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
         outcome = 'client_aborted';
       } else if (timedOut) {
         errorMessage = 'Upstream SSE stream timed out';
         breakers.recordFailure(candidate.upstream.id, errorMessage);
+        if (!res.headersSent && !res.writableEnded) {
+          sendOpenAIError(res, 504, errorMessage, 'gateway_timeout', requestId, {
+            extraHeaders: gatewayHeaders,
+          });
+          statusCode = 504;
+        } else {
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+          statusCode = res.headersSent ? res.statusCode : 504;
+        }
         outcome = 'timeout';
       } else if (streamError !== null) {
         errorMessage =
@@ -1146,7 +1165,7 @@ async function handleChatCompletions(
         upstreamId: candidate.upstream.id,
         upstreamModel: candidate.model,
         stream: true,
-        statusCode: 200,
+        statusCode,
         outcome,
         attempts,
         fallbackUsed,
