@@ -9,7 +9,25 @@ import {
   renderChatMlApprox,
   resolveEngineModel,
 } from './metrics.js';
-import type { ChatMessage, ToolDefinition } from './types.js';
+import {
+  ContiguousKvAllocator,
+  DEFAULT_KV_BLOCK_SIZE,
+  DEFAULT_KV_TOTAL_BLOCKS,
+  DEFAULT_KV_WORKLOAD,
+  PagedKvAllocator,
+  runKvCacheComparison,
+} from './kv-cache-sim.js';
+import {
+  DEFAULT_BATCH_WORKLOAD,
+  DEFAULT_PD_WORKLOAD,
+  DEFAULT_PHYSICS_CONFIG,
+  runAllSimulations,
+  runBatchingComparison,
+  runPdComparison,
+  simulateContinuousBatching,
+  simulateStaticBatching,
+} from './scheduler-sim.js';
+import type { ChatMessage, KvRequestSpec, ToolDefinition } from './types.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -512,4 +530,261 @@ test('probeChatCompletion omits stream_options and does not retry on HTTP 400 wh
   } finally {
     await server.close();
   }
+});
+
+test('runKvCacheComparison shows contiguous OOM and high waste vs paged CoW prefix sharing', () => {
+  const report = runKvCacheComparison();
+
+  assert.equal(report.blockSize, DEFAULT_KV_BLOCK_SIZE);
+  assert.equal(report.totalBlocks, DEFAULT_KV_TOTAL_BLOCKS);
+  assert.equal(report.workload.length, DEFAULT_KV_WORKLOAD.length);
+
+  assert.equal(report.contiguous.strategy, 'contiguous');
+  assert.ok(
+    report.contiguous.oomRejected > 0,
+    `expected contiguous oomRejected > 0, got ${report.contiguous.oomRejected}`,
+  );
+  assert.ok(report.contiguous.admittedRequests < report.workload.length);
+  assert.ok(
+    report.contiguous.wasteRatioPct > 30,
+    `expected contiguous wasteRatioPct > 30, got ${report.contiguous.wasteRatioPct}`,
+  );
+  assert.equal(report.contiguous.blockMap.length, DEFAULT_KV_TOTAL_BLOCKS);
+
+  assert.equal(report.pagedCow.strategy, 'paged_cow');
+  assert.equal(report.pagedCow.oomRejected, 0);
+  assert.equal(report.pagedCow.admittedRequests, report.workload.length);
+  assert.ok(
+    report.pagedCow.sharedBlocksSaved > 0,
+    `expected sharedBlocksSaved > 0, got ${report.pagedCow.sharedBlocksSaved}`,
+  );
+  assert.ok(
+    report.pagedCow.physicalBlocksUsed < report.pagedCow.logicalBlocksUsed,
+    `expected physical (${report.pagedCow.physicalBlocksUsed}) < logical (${report.pagedCow.logicalBlocksUsed})`,
+  );
+  assert.ok(
+    report.pagedCow.wasteRatioPct < report.contiguous.wasteRatioPct,
+    `expected paged waste (${report.pagedCow.wasteRatioPct}) < contiguous waste (${report.contiguous.wasteRatioPct})`,
+  );
+  assert.ok(
+    report.physicalBlockReductionPct > 0,
+    `expected physicalBlockReductionPct > 0, got ${report.physicalBlockReductionPct}`,
+  );
+  assert.equal(report.pagedCow.blockMap.length, DEFAULT_KV_TOTAL_BLOCKS);
+  assert.ok(report.pagedCow.blockMap.some((cell) => cell.kind === 'shared'));
+  assert.ok(report.pagedCow.blockMap.some((cell) => cell.kind === 'private'));
+  assert.ok(report.pagedCow.blockMap.some((cell) => cell.kind === 'free'));
+});
+
+test('PagedKvAllocator performs CoW split on shared partial tail block and releases with zero leak', () => {
+  const totalBlocks = 16;
+  const blockSize = 16;
+  const allocator = new PagedKvAllocator(totalBlocks, blockSize);
+
+  const reqA: KvRequestSpec = {
+    id: 'req-a',
+    label: 'Branch A',
+    prefixGroup: 'shared-sys',
+    prefixTokens: 20, // 1 full block (16) + 1 partial tail block (4)
+    uniquePromptTokens: 0,
+    decodeTokens: 0,
+    maxModelLen: 64,
+  };
+  const reqB: KvRequestSpec = {
+    id: 'req-b',
+    label: 'Branch B',
+    prefixGroup: 'shared-sys',
+    prefixTokens: 20,
+    uniquePromptTokens: 0,
+    decodeTokens: 0,
+    maxModelLen: 64,
+  };
+
+  assert.equal(allocator.admitPrefixAndPrompt(reqA), true);
+  assert.equal(allocator.admitPrefixAndPrompt(reqB), true);
+
+  const tableABefore = allocator.getBlockTable(reqA.id);
+  const tableBBefore = allocator.getBlockTable(reqB.id);
+  assert.deepEqual(tableABefore, tableBBefore);
+  assert.equal(tableABefore.length, 2);
+  assert.equal(allocator.getFreeBlockCount(), totalBlocks - 2);
+
+  assert.equal(allocator.appendTokens(reqA.id, 5), true);
+
+  const summaryMid = allocator.getSummary(2);
+  assert.equal(summaryMid.cowCopies, 1);
+
+  const tableAAfter = allocator.getBlockTable(reqA.id);
+  const tableBAfter = allocator.getBlockTable(reqB.id);
+  assert.equal(tableAAfter[0], tableBAfter[0]);
+  assert.notEqual(tableAAfter[1], tableBAfter[1]);
+
+  const block0Cell = summaryMid.blockMap.find((c) => c.blockId === tableAAfter[0]);
+  assert.ok(block0Cell);
+  assert.equal(block0Cell.refCount, 2);
+  assert.equal(block0Cell.kind, 'shared');
+
+  allocator.release(reqA.id);
+  assert.equal(allocator.getFreeBlockCount(), totalBlocks - 2);
+
+  allocator.release(reqB.id);
+  assert.equal(allocator.getFreeBlockCount(), totalBlocks);
+});
+
+test('PagedKvAllocator rolls back atomically on OOM without leaking blocks', () => {
+  const allocator = new PagedKvAllocator(2, 16);
+  const bigReq: KvRequestSpec = {
+    id: 'too-big',
+    label: 'OOM Request',
+    prefixGroup: 'oom-sys',
+    prefixTokens: 32, // 2 blocks
+    uniquePromptTokens: 32, // +2 blocks -> needs 4 total
+    decodeTokens: 0,
+    maxModelLen: 128,
+  };
+
+  assert.equal(allocator.admitPrefixAndPrompt(bigReq), false);
+  assert.equal(allocator.getFreeBlockCount(), 2);
+  assert.deepEqual(allocator.getBlockTable(bigReq.id), []);
+  const summary = allocator.getSummary(1);
+  assert.equal(summary.oomRejected, 1);
+  assert.equal(summary.physicalBlocksUsed, 0);
+});
+
+test('ContiguousKvAllocator releases spans back to free pool for reuse', () => {
+  const allocator = new ContiguousKvAllocator(4, 16);
+  const req1: KvRequestSpec = {
+    id: 'c-1',
+    label: 'First',
+    prefixTokens: 16,
+    uniquePromptTokens: 8,
+    decodeTokens: 4,
+    maxModelLen: 32, // 2 blocks
+  };
+  const req2: KvRequestSpec = {
+    id: 'c-2',
+    label: 'Second',
+    prefixTokens: 16,
+    uniquePromptTokens: 8,
+    decodeTokens: 4,
+    maxModelLen: 48, // 3 blocks
+  };
+
+  assert.equal(allocator.allocate(req1), true);
+  assert.equal(allocator.allocate(req2), false);
+  allocator.release(req1.id);
+  assert.equal(allocator.allocate(req2), true);
+});
+
+test('runBatchingComparison demonstrates continuous batching eliminates static tail bubbles', () => {
+  const report = runBatchingComparison();
+
+  assert.equal(report.workload.length, DEFAULT_BATCH_WORKLOAD.length);
+  assert.equal(report.config.maxBatchSize, DEFAULT_PHYSICS_CONFIG.maxBatchSize);
+
+  const { staticBatch, continuousBatch } = report;
+  assert.equal(staticBatch.strategy, 'static');
+  assert.equal(continuousBatch.strategy, 'continuous');
+
+  assert.ok(
+    continuousBatch.makespanMs < staticBatch.makespanMs,
+    `expected continuous makespan (${continuousBatch.makespanMs}) < static (${staticBatch.makespanMs})`,
+  );
+  assert.ok(
+    continuousBatch.activeSlotRatio > staticBatch.activeSlotRatio,
+    `expected continuous activeSlotRatio (${continuousBatch.activeSlotRatio}) > static (${staticBatch.activeSlotRatio})`,
+  );
+  assert.ok(
+    continuousBatch.totalThroughputTokPerSec > staticBatch.totalThroughputTokPerSec,
+    `expected continuous throughput (${continuousBatch.totalThroughputTokPerSec}) > static (${staticBatch.totalThroughputTokPerSec})`,
+  );
+  assert.ok(
+    staticBatch.bubbleSlotSteps > continuousBatch.bubbleSlotSteps,
+    `expected static bubbles (${staticBatch.bubbleSlotSteps}) > continuous (${continuousBatch.bubbleSlotSteps})`,
+  );
+  assert.ok(report.throughputGainPct > 0);
+  assert.ok(report.makespanReductionPct > 0);
+
+  for (const mode of [staticBatch, continuousBatch]) {
+    assert.equal(mode.traces.length, DEFAULT_BATCH_WORKLOAD.length);
+    assert.equal(mode.timeline.length, DEFAULT_PHYSICS_CONFIG.maxBatchSize);
+    for (const req of DEFAULT_BATCH_WORKLOAD) {
+      const trace = mode.traces.find((t) => t.id === req.id);
+      assert.ok(trace, `missing trace for ${req.id} in ${mode.strategy}`);
+      assert.equal(trace.outputTokens, req.outputTokens);
+      assert.equal(trace.itlMsList.length, Math.max(0, req.outputTokens - 1));
+      assert.ok(trace.startMs >= trace.arrivalMs);
+      assert.ok(trace.firstTokenMs >= trace.startMs);
+      assert.ok(trace.finishMs >= trace.firstTokenMs);
+    }
+  }
+});
+
+test('batching simulators handle single-token output requests cleanly', () => {
+  const workload = [
+    { id: 'one-1', label: 'Single token', arrivalMs: 0, promptTokens: 128, outputTokens: 1 },
+    { id: 'one-2', label: 'Two tokens', arrivalMs: 10, promptTokens: 128, outputTokens: 2 },
+  ];
+
+  const staticRes = simulateStaticBatching(workload);
+  const contRes = simulateContinuousBatching(workload);
+
+  for (const res of [staticRes, contRes]) {
+    assert.equal(res.totalOutputTokens, 3);
+    const t1 = res.traces.find((t) => t.id === 'one-1');
+    const t2 = res.traces.find((t) => t.id === 'one-2');
+    assert.ok(t1 && t2);
+    assert.equal(t1.itlMsList.length, 0);
+    assert.equal(t1.maxItlMs, null);
+    assert.equal(t1.finishMs, t1.firstTokenMs);
+    assert.equal(t2.itlMsList.length, 1);
+  }
+});
+
+test('runPdComparison shows disaggregated PD eliminates heavy prefill decode ITL stalls', () => {
+  const report = runPdComparison();
+
+  assert.equal(report.workload.length, DEFAULT_PD_WORKLOAD.length);
+  const { colocated, disaggregated } = report;
+
+  assert.equal(colocated.strategy, 'colocated');
+  assert.equal(disaggregated.strategy, 'disaggregated');
+
+  assert.ok(colocated.decodeMaxItlMs !== null && disaggregated.decodeMaxItlMs !== null);
+  assert.ok(colocated.decodeItlP99Ms !== null && disaggregated.decodeItlP99Ms !== null);
+  assert.ok(
+    colocated.decodeMaxItlMs > disaggregated.decodeMaxItlMs * 3,
+    `expected colocated maxITL (${colocated.decodeMaxItlMs}) > 3x disaggregated (${disaggregated.decodeMaxItlMs})`,
+  );
+  assert.ok(
+    colocated.decodeItlP99Ms > disaggregated.decodeItlP99Ms,
+    `expected colocated p99 ITL (${colocated.decodeItlP99Ms}) > disaggregated (${disaggregated.decodeItlP99Ms})`,
+  );
+  assert.ok(
+    disaggregated.kvTransferOverheadMs > 0,
+    `expected kvTransferOverheadMs > 0, got ${disaggregated.kvTransferOverheadMs}`,
+  );
+  assert.equal(colocated.kvTransferOverheadMs, 0);
+  assert.ok(report.maxItlReductionPct > 65);
+
+  for (const mode of [colocated, disaggregated]) {
+    assert.equal(mode.traces.length, DEFAULT_PD_WORKLOAD.length);
+    for (const req of DEFAULT_PD_WORKLOAD) {
+      const trace = mode.traces.find((t) => t.id === req.id);
+      assert.ok(trace, `missing trace for ${req.id} in ${mode.strategy}`);
+      assert.equal(trace.outputTokens, req.outputTokens);
+      assert.equal(trace.itlMsList.length, Math.max(0, req.outputTokens - 1));
+      assert.ok(trace.startMs >= trace.arrivalMs);
+      assert.ok(trace.firstTokenMs >= trace.startMs);
+      assert.ok(trace.finishMs >= trace.firstTokenMs);
+    }
+  }
+});
+
+test('runAllSimulations aggregates kv, batching, and pd reports with timestamp', () => {
+  const all = runAllSimulations();
+  assert.ok(all.timestamp.length > 0);
+  assert.equal(all.kv.pagedCow.oomRejected, 0);
+  assert.ok(all.batching.throughputGainPct > 0);
+  assert.ok(all.pd.maxItlReductionPct > 0);
 });
