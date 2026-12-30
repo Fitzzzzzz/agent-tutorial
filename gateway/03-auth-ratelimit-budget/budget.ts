@@ -69,6 +69,13 @@ function sanitizeUsd(value: number | undefined): number {
   return round6(value);
 }
 
+function sanitizeRate(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value;
+}
+
 function emptyTenantState(): TenantLedgerState {
   return {
     spentUsd: 0,
@@ -94,9 +101,9 @@ export function calculateCostUsd(
   const cachedTokens = Math.min(promptTokens, rawCached);
   const nonCachedPrompt = Math.max(0, promptTokens - cachedTokens);
 
-  const inputRate = Math.max(0, pricing.inputPerMillionUsd);
-  const cachedRate = Math.max(0, pricing.cachedInputPerMillionUsd);
-  const outputRate = Math.max(0, pricing.outputPerMillionUsd);
+  const inputRate = sanitizeRate(pricing.inputPerMillionUsd);
+  const cachedRate = sanitizeRate(pricing.cachedInputPerMillionUsd);
+  const outputRate = sanitizeRate(pricing.outputPerMillionUsd);
 
   const usd =
     (nonCachedPrompt * inputRate +
@@ -232,15 +239,15 @@ export class BudgetLedger {
     budgetUsd: number | null,
     estimatedCostUsd: number,
   ): BudgetReserveResult {
-    const state = this.getOrCreateState(tenantId);
+    const existing = this.tenants.get(tenantId) ?? emptyTenantState();
     const estimated = sanitizeUsd(estimatedCostUsd);
 
     if (budgetUsd !== null) {
       const limit = Number.isFinite(budgetUsd) ? round6(Math.max(0, budgetUsd)) : 0;
       const exceeded =
         estimated > 0
-          ? round6(state.spentUsd + state.reservedUsd + estimated) > limit
-          : (limit > 0 && state.spentUsd >= limit) || state.spentUsd > limit;
+          ? round6(existing.spentUsd + existing.reservedUsd + estimated) > limit
+          : (limit > 0 && existing.spentUsd >= limit) || existing.spentUsd > limit;
 
       if (exceeded) {
         const snapshot = this.getTenantSnapshot(tenantId, limit);
@@ -253,6 +260,7 @@ export class BudgetLedger {
       }
     }
 
+    const state = this.getOrCreateState(tenantId);
     state.reservedUsd = round6(state.reservedUsd + estimated);
     const reservation: BudgetReservation = {
       id: `res_${randomBytes(6).toString('hex')}`,

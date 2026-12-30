@@ -48,7 +48,7 @@ const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_RETRY_MAX_MS = 2_000;
 const DEFAULT_RETRY_JITTER_RATIO = 0.2;
 const DEFAULT_RPM_LIMIT = 20;
-const DEFAULT_TPM_LIMIT = 20_000;
+const DEFAULT_TPM_LIMIT = 40_000;
 const DEFAULT_BUDGET_USD = 1.0;
 
 const LOCAL_EQUIVALENT_HOSTS = new Set([
@@ -266,12 +266,18 @@ function parseInitialKey(
     });
   }
 
-  if (raw.rpmLimit === undefined) {
+  if (
+    raw.rpmLimit === undefined ||
+    (typeof raw.rpmLimit === 'string' && raw.rpmLimit.trim() === '')
+  ) {
     throw new Error(`${prefix}.rpmLimit 必须提供正整数`);
   }
   const rpmLimit = parsePositiveInt(raw.rpmLimit, 0, `${prefix}.rpmLimit`);
 
-  if (raw.tpmLimit === undefined) {
+  if (
+    raw.tpmLimit === undefined ||
+    (typeof raw.tpmLimit === 'string' && raw.tpmLimit.trim() === '')
+  ) {
     throw new Error(`${prefix}.tpmLimit 必须提供正整数`);
   }
   const tpmLimit = parsePositiveInt(raw.tpmLimit, 0, `${prefix}.tpmLimit`);

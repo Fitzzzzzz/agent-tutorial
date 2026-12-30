@@ -255,6 +255,39 @@ test('BudgetLedger free local calls respect budget exhaustion and unlimited (nul
   assert.equal(unlimitedFree.allowed, true);
 });
 
+test('BudgetLedger budgetUsd === 0 blocks paid calls without creating empty tenant state, while allowing free local calls', () => {
+  const ledger = new BudgetLedger();
+
+  // Paid call rejected immediately on budgetUsd === 0 and does not pollute internal tenant map
+  const paidBlocked = ledger.reserve('tenant-zero', 0, 0.0001);
+  assert.equal(paidBlocked.allowed, false);
+  if (paidBlocked.allowed) throw new Error('expected paid call to be rejected on zero budget');
+  assert.equal(paidBlocked.reason, 'budget_exceeded');
+  assert.equal(paidBlocked.snapshot.budgetUsd, 0);
+  assert.equal(paidBlocked.snapshot.remainingUsd, 0);
+  assert.deepEqual(ledger.getAllSnapshots(new Map()), []);
+
+  // Free local call (estimatedCostUsd === 0) is allowed when budgetUsd === 0 and spentUsd === 0
+  const freeAllowed = ledger.reserve('tenant-zero', 0, 0);
+  assert.equal(freeAllowed.allowed, true);
+  if (freeAllowed.allowed) {
+    assert.equal(freeAllowed.snapshot.budgetUsd, 0);
+    assert.equal(freeAllowed.snapshot.remainingUsd, 0);
+    ledger.release(freeAllowed.reservation);
+  }
+
+  // Non-finite pricing fields safely evaluate to 0 rather than NaN
+  const nanCost = calculateCostUsd(
+    {
+      inputPerMillionUsd: Number.NaN,
+      cachedInputPerMillionUsd: Number.POSITIVE_INFINITY,
+      outputPerMillionUsd: -1,
+    },
+    { promptTokens: 1000, cachedTokens: 200, completionTokens: 500 },
+  );
+  assert.equal(nanCost, 0);
+});
+
 test('BudgetLedger replays ledger.jsonl across restarts and tolerates blank/malformed trailing lines', () => {
   withTempDir((dir) => {
     const ledger1 = new BudgetLedger({

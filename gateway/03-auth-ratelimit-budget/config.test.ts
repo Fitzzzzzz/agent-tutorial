@@ -79,8 +79,8 @@ test('buildConfigFromEnv builds hybrid local+cloud config with pricing, random g
   const demoLocal = config.initialKeys.find((k) => k.id === 'demo-local-only');
   assert.ok(demoDev);
   assert.deepEqual(demoDev.allowedModels, ['*']);
-  assert.ok(demoDev.rpmLimit > 0);
-  assert.ok(demoDev.tpmLimit > 0);
+  assert.equal(demoDev.rpmLimit, 20);
+  assert.equal(demoDev.tpmLimit, 40_000);
   assert.ok(demoDev.budgetUsd !== null && demoDev.budgetUsd > 0);
 
   assert.ok(demoLocal);
@@ -325,7 +325,56 @@ test('loadConfigFromFile rejects nulls, bad pricing, bad initialKeys, self-loop,
     },
   );
 
-  // 5. Missing env placeholder in adminKey
+  // 5. Empty or whitespace-only rpmLimit / tpmLimit in initialKeys throws clean validation Error
+  withTempJson(
+    JSON.stringify({
+      ...baseValid,
+      initialKeys: [
+        {
+          tenantId: 't1',
+          name: 'empty-rpm',
+          rpmLimit: '',
+          tpmLimit: 1000,
+          budgetUsd: 1,
+        },
+      ],
+    }),
+    (filePath) => {
+      assert.throws(
+        () => loadConfigFromFile(filePath, {}),
+        (err: unknown) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /rpmLimit/i.test(err.message),
+      );
+    },
+  );
+
+  withTempJson(
+    JSON.stringify({
+      ...baseValid,
+      initialKeys: [
+        {
+          tenantId: 't1',
+          name: 'empty-tpm',
+          rpmLimit: 10,
+          tpmLimit: '   ',
+          budgetUsd: 1,
+        },
+      ],
+    }),
+    (filePath) => {
+      assert.throws(
+        () => loadConfigFromFile(filePath, {}),
+        (err: unknown) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /tpmLimit/i.test(err.message),
+      );
+    },
+  );
+
+  // 6. Missing env placeholder in adminKey
   withTempJson(
     JSON.stringify({ ...baseValid, adminKey: '${MISSING_ADMIN_KEY}' }),
     (filePath) => {
