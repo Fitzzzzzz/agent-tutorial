@@ -102,6 +102,7 @@ export default withMermaid({
             { text: '00. 下载与本地部署 Qwen 模型', link: '/gateway/00-local-model-deploy/' },
             { text: '01. 本地推理引擎与最小透明代理', link: '/gateway/01-minimal-proxy/' },
             { text: '02. 多上游路由与容灾熔断', link: '/gateway/02-routing-resilience/' },
+            { text: '03. 虚拟 Key 鉴权、限流与预算', link: '/gateway/03-auth-ratelimit-budget/' },
           ],
         },
       ],
