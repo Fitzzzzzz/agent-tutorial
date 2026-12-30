@@ -281,7 +281,7 @@ ISSUE_JSON=$(curl -s -X POST http://127.0.0.1:3100/admin/keys \
   -d '{"tenantId":"tenant-trial","name":"Trial Tiny Budget","allowedModels":["agent-cloud"],"rpmLimit":10,"tpmLimit":10000,"budgetUsd":0.00003}')
 echo "$ISSUE_JSON"
 
-# 从上面输出中复制 key.id 与 rawKey，填入 TRIAL_ID 与 TRIAL_KEY 后依次测试：
+# 从上面输出中复制 key.id 与 apiKey，填入 TRIAL_ID 与 TRIAL_KEY 后依次测试：
 # 2) 第 1 次请求放行并记账，第 2 次立刻触发 429 budget_exceeded
 curl -s http://127.0.0.1:3100/v1/chat/completions \
   -H "Authorization: Bearer $TRIAL_KEY" -H "Content-Type: application/json" \
@@ -318,5 +318,5 @@ npm run harness:01
 
 1. **无状态路由会打散长会话的 KV Cache / Prefix Cache**：当前网关把每笔请求都当成互不相关的普通文本，多本地副本间只做 SWRR 轮询。但 Agent 在多步 ReAct 循环里每一轮都在复用完全相同的 System Prompt、工具定义与历史前缀——如果同一会话的第 1~8 轮被随机打散到不同本地引擎实例，KV Cache 命中率会归零，Prefill 延迟翻倍。需要引入面向多副本的 **Session / Prefix 亲和粘性路由**。
 2. **缺少面向 Agent 的输入/输出安全护栏与协议修复**：当 Agent 读取外部网页或仓库文档再回喂模型时，请求中可能夹带用户敏感 PII（手机号、身份证、密钥）或间接 Prompt Injection；而部分开源本地模型在流式输出 `tool_calls` 时偶发 JSON 括号残缺或格式抖动。网关层应当提供可插拔的 **Input/Output Guardrails 与工具调用协议规范化**。
-3. **客户端与服务端链路割裂，缺少端到端 `x-trace-id` 串联**：第 1 篇第 7 章已经为 Harness 沉淀了 `.traces/` 全链路事件日志，第 2 篇网关也有了自己的 `requests.jsonl` 与 `ledger.jsonl`，但两边还没有通过统一的 `x-trace-id` 关联起来，出了慢请求或高费用还无法一键从 Agent 某一步工具调用直溯到对应的网关路由与账本记录。
+3. **客户端与服务端链路割裂，缺少端到端 `x-trace-id` 串联**：第 1 篇第 7 章已经为 Harness 沉淀了 `.traces/` 全链路事件日志，第 2 篇网关也有了自己的 `access.jsonl` 与 `ledger.jsonl`，但两边还没有通过统一的 `x-trace-id` 关联起来，出了慢请求或高费用还无法一键从 Agent 某一步工具调用直溯到对应的网关路由与账本记录。
 4. **缺少面向全栈复用的网关运行时 SDK 与端到端切流闭环**：前 3 章都在独立章节目录内迭代，下一章 `gateway/04-agent-aware-gateway` 不仅要补齐上述 Agent-Aware 能力，还将把前 4 章沉淀的核心模块提炼成可复用的 `src/gateway/` SDK，并完成与第 1 篇 `harness/07-event-stream-ui` 的全栈联动切流。
