@@ -349,12 +349,14 @@ type DispatchResult =
   | {
       kind: 'client_aborted';
       attempts: number;
+      fallbackUsed: boolean;
       lastCandidate?: ResolvedCandidate;
       attemptErrors: string[];
     }
   | {
       kind: 'timeout';
       attempts: number;
+      fallbackUsed: boolean;
       lastCandidate?: ResolvedCandidate;
       errorMessage: string;
       attemptErrors: string[];
@@ -362,6 +364,7 @@ type DispatchResult =
   | {
       kind: 'failed';
       attempts: number;
+      fallbackUsed: boolean;
       lastCandidate?: ResolvedCandidate;
       statusCode: number;
       errorMessage: string;
@@ -397,8 +400,10 @@ async function dispatchWithResilience(ctx: DispatchContext): Promise<DispatchRes
 
   let attempts = 0;
   let skippedByCircuit = 0;
+  let skippedByHalfOpen = false;
   let minRetryAfterMs: number | null = null;
   let lastCandidate: ResolvedCandidate | undefined;
+  let lastFallbackUsed = false;
   let lastFailedStatus = 502;
   let lastFailedError = '';
   const attemptErrors: string[] = [];
@@ -408,15 +413,16 @@ async function dispatchWithResilience(ctx: DispatchContext): Promise<DispatchRes
     const candidate = candidates[i];
     const nextCandidate = candidates[i + 1];
     if (abortState.isClientAborted()) {
-      return { kind: 'client_aborted', attempts, lastCandidate, attemptErrors };
+      return { kind: 'client_aborted', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, attemptErrors };
     }
     if (abortState.isTimedOut()) {
-      return { kind: 'timeout', attempts, lastCandidate, attemptErrors, errorMessage: timeoutMsg };
+      return { kind: 'timeout', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, attemptErrors, errorMessage: timeoutMsg };
     }
 
     const permit = breakers.acquire(candidate.upstream.id);
     if (!permit.allowed) {
       skippedByCircuit += 1;
+      if (permit.state === 'half_open') skippedByHalfOpen = true;
       if (permit.retryAfterMs > 0) {
         minRetryAfterMs = minRetryAfterMs === null
           ? permit.retryAfterMs
@@ -444,6 +450,7 @@ async function dispatchWithResilience(ctx: DispatchContext): Promise<DispatchRes
     for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx += 1) {
       attempts += 1;
       lastCandidate = candidate;
+      lastFallbackUsed = fallbackUsed;
       const attemptHandle = createAttemptSignal(abortState.controller.signal, attemptTimeoutMs);
       let upstreamRes: Response | null = null;
 
@@ -458,12 +465,12 @@ async function dispatchWithResilience(ctx: DispatchContext): Promise<DispatchRes
         attemptHandle.cleanup();
         if (abortState.isClientAborted()) {
           if (permit.probe) breakers.releaseProbe(candidate.upstream.id);
-          return { kind: 'client_aborted', attempts, lastCandidate, attemptErrors };
+          return { kind: 'client_aborted', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, attemptErrors };
         }
         if (abortState.isTimedOut()) {
           breakers.recordFailure(candidate.upstream.id, 'request_timeout');
           attemptErrors.push(`${candidate.upstream.id}: request_timeout`);
-          return { kind: 'timeout', attempts, lastCandidate, attemptErrors, errorMessage: timeoutMsg };
+          return { kind: 'timeout', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, attemptErrors, errorMessage: timeoutMsg };
         }
         candidateLastStatus = attemptHandle.isTimedOut() ? 504 : 502;
         candidateLastError = attemptHandle.isTimedOut()
@@ -491,11 +498,11 @@ async function dispatchWithResilience(ctx: DispatchContext): Promise<DispatchRes
         await sleepFn(delayMs, abortState.controller.signal).catch(() => {});
         if (abortState.isClientAborted()) {
           if (permit.probe) breakers.releaseProbe(candidate.upstream.id);
-          return { kind: 'client_aborted', attempts, lastCandidate, attemptErrors };
+          return { kind: 'client_aborted', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, attemptErrors };
         }
         if (abortState.isTimedOut()) {
           breakers.recordFailure(candidate.upstream.id, 'request_timeout');
-          return { kind: 'timeout', attempts, lastCandidate, attemptErrors, errorMessage: timeoutMsg };
+          return { kind: 'timeout', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, attemptErrors, errorMessage: timeoutMsg };
         }
       }
     }
@@ -514,11 +521,11 @@ async function dispatchWithResilience(ctx: DispatchContext): Promise<DispatchRes
   if (attempts === 0 && skippedByCircuit > 0) {
     return {
       kind: 'circuit_open', attempts: 0, attemptErrors,
-      retryAfterMs: minRetryAfterMs ?? config.circuitBreaker.cooldownMs,
+      retryAfterMs: minRetryAfterMs ?? (skippedByHalfOpen ? 1000 : config.circuitBreaker.cooldownMs),
     };
   }
   return {
-    kind: 'failed', attempts, lastCandidate, statusCode: lastFailedStatus,
+    kind: 'failed', attempts, fallbackUsed: lastFallbackUsed, lastCandidate, statusCode: lastFailedStatus,
     errorMessage: lastFailedError || 'All upstream candidates failed', attemptErrors,
   };
 }
@@ -532,6 +539,11 @@ async function pipeSseResponse(
   onClientDisconnect: () => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (res.destroyed || res.writableEnded || signal?.aborted) {
+    await upstreamBody.cancel().catch(() => {});
+    return;
+  }
+
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-cache, no-transform',
@@ -931,7 +943,7 @@ async function handleChatCompletions(
           statusCode: 499,
           outcome: 'client_aborted',
           attempts: dispatch.attempts,
-          fallbackUsed: dispatch.lastCandidate?.isFallback ?? false,
+          fallbackUsed: dispatch.fallbackUsed,
           attemptErrors: dispatch.attemptErrors,
           totalMs: round2(Math.max(0, nowFn() - startedAt)),
         }),
@@ -945,7 +957,7 @@ async function handleChatCompletions(
           requestId,
           upstreamId: dispatch.lastCandidate?.upstream.id ?? 'none',
           attempts: dispatch.attempts,
-          fallbackUsed: dispatch.lastCandidate?.isFallback ?? false,
+          fallbackUsed: dispatch.fallbackUsed,
           routeAlias: resolution.routeAlias,
         }),
       });
@@ -961,7 +973,7 @@ async function handleChatCompletions(
           statusCode: 504,
           outcome: 'timeout',
           attempts: dispatch.attempts,
-          fallbackUsed: dispatch.lastCandidate?.isFallback ?? false,
+          fallbackUsed: dispatch.fallbackUsed,
           attemptErrors: dispatch.attemptErrors,
           totalMs: round2(Math.max(0, nowFn() - startedAt)),
           errorMessage: dispatch.errorMessage,
@@ -972,12 +984,12 @@ async function handleChatCompletions(
 
     if (dispatch.kind === 'failed') {
       const upstreamId = dispatch.lastCandidate?.upstream.id ?? 'none';
-      const fallbackUsed = dispatch.lastCandidate?.isFallback ?? false;
+      const fallbackUsed = dispatch.fallbackUsed;
       sendOpenAIError(
         res,
         dispatch.statusCode,
         dispatch.errorMessage,
-        'gateway_error',
+        dispatch.statusCode === 504 ? 'gateway_timeout' : 'gateway_error',
         requestId,
         {
           extraHeaders: buildGatewayHeaders({

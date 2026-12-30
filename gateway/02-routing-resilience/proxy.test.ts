@@ -1021,4 +1021,92 @@ describe('createResilientProxyServer', () => {
       await stopServer(cloudServer);
     }
   });
+
+  it('propagates intra-group fallbackUsed=true when peer 0 fails and same-priority peer 1 succeeds OR fails', async () => {
+    let peer1Mode: 'ok' | '503' = 'ok';
+    let peer0Calls = 0;
+    let peer1Calls = 0;
+
+    const peer0Server = http.createServer((_req, res) => {
+      peer0Calls += 1;
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'peer0 down', type: 'server_error' } }));
+    });
+
+    const peer1Server = http.createServer((_req, res) => {
+      peer1Calls += 1;
+      if (peer1Mode === '503') {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'peer1 down', type: 'server_error' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(makeNonStreamCompletion('cloud-model', '同优先级 peer1 兜底成功'));
+    });
+
+    const peer0Base = await startServer(peer0Server);
+    const peer1Base = await startServer(peer1Server);
+    const { server, logStore } = createResilientProxyServer(
+      createTestConfig(peer0Base, peer1Base, {
+        routes: [
+          {
+            alias: 'same-priority-pool',
+            targets: [
+              // Both priority 1 so candidate.isFallback === false; weight 3 vs 1 ensures peer0 is picked first on req 1 & req 2
+              { upstreamId: 'local-qwen', priority: 1, weight: 3 },
+              { upstreamId: 'cloud-primary', priority: 1, weight: 1 },
+            ],
+          },
+        ],
+        defaultRoute: 'same-priority-pool',
+        retry: { maxRetriesPerTarget: 0, baseDelayMs: 50, maxDelayMs: 200, jitterRatio: 0 },
+        circuitBreaker: { failureThreshold: 5, cooldownMs: 15_000 },
+      }),
+      { sleepFn: async () => {} },
+    );
+    const proxyBase = await startServer(server);
+
+    try {
+      // Case A: peer 0 fails (503) -> intra-group fallback to peer 1 succeeds (200)
+      const okRes = await fetch(`${proxyBase}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'same-priority-pool',
+          messages: [{ role: 'user', content: 'intra-group ok' }],
+        }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get('x-gateway-upstream'), 'cloud-primary');
+      assert.equal(okRes.headers.get('x-gateway-fallback'), 'true');
+      assert.equal(okRes.headers.get('x-gateway-attempts'), '2');
+      assert.equal(peer0Calls, 1);
+      assert.equal(peer1Calls, 1);
+      assert.equal(logStore.getRecent(1)[0].fallbackUsed, true);
+
+      // Case B: peer 0 fails (503) -> intra-group fallback to peer 1 ALSO fails (503)
+      peer1Mode = '503';
+      const failRes = await fetch(`${proxyBase}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'same-priority-pool',
+          messages: [{ role: 'user', content: 'intra-group both fail' }],
+        }),
+      });
+      assert.equal(failRes.status, 503);
+      assert.equal(failRes.headers.get('x-gateway-upstream'), 'cloud-primary');
+      assert.equal(failRes.headers.get('x-gateway-fallback'), 'true');
+      assert.equal(failRes.headers.get('x-gateway-attempts'), '2');
+      assert.equal(peer0Calls, 2);
+      assert.equal(peer1Calls, 2);
+      const latestLog = logStore.getRecent(1)[0];
+      assert.equal(latestLog.outcome, 'upstream_error');
+      assert.equal(latestLog.fallbackUsed, true);
+    } finally {
+      await stopServer(server);
+      await stopServer(peer0Server);
+      await stopServer(peer1Server);
+    }
+  });
 });
