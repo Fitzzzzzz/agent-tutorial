@@ -718,6 +718,7 @@ describe('createGovernedProxyServer', () => {
     });
     assert.equal(localRes.status, 200);
     assert.equal(localRes.headers.get('x-gateway-upstream'), 'local-qwen');
+    assert.equal(localRes.headers.get('x-gateway-cost-usd'), '0');
     assert.equal(
       gw.budgetLedger.getTenantSnapshot('tenant-billing', 5).spentUsd,
       0,
@@ -740,6 +741,7 @@ describe('createGovernedProxyServer', () => {
     assert.equal(fallbackRes.status, 200);
     assert.equal(fallbackRes.headers.get('x-gateway-upstream'), 'cloud-primary');
     assert.equal(fallbackRes.headers.get('x-gateway-fallback'), 'true');
+    assert.equal(fallbackRes.headers.get('x-gateway-cost-usd'), '0.3892');
 
     const snap = gw.budgetLedger.getTenantSnapshot('tenant-billing', 5);
     assert.equal(snap.spentUsd, 0.3892);
@@ -948,6 +950,7 @@ describe('createGovernedProxyServer', () => {
 
     assert.equal(response.headers.get('x-gateway-tenant'), 'tenant-full');
     assert.equal(response.headers.get('x-gateway-upstream'), 'local-qwen');
+    assert.equal(response.headers.get('x-gateway-cost-usd'), null);
     assert.ok(response.headers.get('x-ratelimit-limit-requests'));
     assert.ok(response.headers.get('x-ratelimit-remaining-requests'));
     assert.ok(response.headers.get('x-ratelimit-limit-tokens'));
@@ -1093,5 +1096,236 @@ describe('createGovernedProxyServer', () => {
     const recentLogs: GatewayRequestLog[] = gw.logStore.getRecent(5);
     assert.equal(recentLogs[0].outcome, 'client_aborted');
     assert.equal(recentLogs[0].costUsd, 0);
+  });
+
+  it('9. enforces include_usage: true on streams and prevents TPM/billing bypass when upstream omits usage', async () => {
+    const tmpDir = makeTempDir();
+    let capturedCloudBody: Record<string, unknown> | null = null;
+
+    cloudHandler = async (req, res) => {
+      capturedCloudBody = await readJsonBody(req);
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+      });
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-no-usage',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'cloud-model',
+          choices: [
+            {
+              index: 0,
+              delta: { role: 'assistant', content: 'no usage chunk here' },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+    };
+
+    const config = createBaseConfig(localBase, cloudBase, {
+      logDir: tmpDir,
+      initialKeys: [
+        {
+          id: 'key_anti_bypass',
+          tenantId: 'tenant-anti-bypass',
+          name: 'Anti Bypass Key',
+          allowedModels: ['*'],
+          rpmLimit: 20,
+          tpmLimit: 2_000,
+          budgetUsd: 1.0,
+        },
+      ],
+    });
+
+    const gw = createGovernedProxyServer(config, {
+      nowFn: () => 1_700_000_000_000,
+      sleepFn: async () => {},
+    });
+    serversToClose.push(gw.server);
+    const gwUrl = await startServer(gw.server);
+    const key = gw.initialIssuedKeys[0].rawKey;
+
+    const sseRes = await fetch(`${gwUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model: 'agent-cloud',
+        stream: true,
+        max_tokens: 400,
+        stream_options: { include_usage: false, extra_field: 'keep-me' },
+        messages: [{ role: 'user', content: 'attempt to disable usage reporting' }],
+      }),
+    });
+    assert.equal(sseRes.status, 200);
+    assert.equal(sseRes.headers.get('x-gateway-cost-usd'), null);
+    await sseRes.text();
+
+    // Gateway MUST overwrite include_usage: false -> true while preserving other fields
+    assert.ok(capturedCloudBody);
+    assert.deepEqual((capturedCloudBody as Record<string, unknown>).stream_options, {
+      include_usage: true,
+      extra_field: 'keep-me',
+    });
+
+    // TPM must NOT be refunded to 0 (must stay deducted by estimatedTokens >= 400)
+    const rlAfter = gw.rateLimiter.peek('key_anti_bypass', {
+      rpmLimit: 20,
+      tpmLimit: 2_000,
+    });
+    assert.ok(
+      rlAfter.tpmRemaining <= 1_600,
+      `expected tpmRemaining <= 1600, got ${rlAfter.tpmRemaining}`,
+    );
+
+    // Paid upstream omitting usage must still charge conservative estimatedCostUsd (non-zero)
+    const budgetAfter = gw.budgetLedger.getTenantSnapshot('tenant-anti-bypass', 1.0);
+    assert.equal(budgetAfter.reservedUsd, 0);
+    assert.ok(
+      budgetAfter.spentUsd > 0,
+      `expected positive conservative costUsd, got ${budgetAfter.spentUsd}`,
+    );
+
+    const ledgerLines = fs
+      .readFileSync(path.join(tmpDir, 'ledger.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.equal(ledgerLines.length, 1);
+    assert.equal(ledgerLines[0].costUsd, budgetAfter.spentUsd);
+  });
+
+  it('10. returns 400 / 409 / 404 accurately on Admin API error matrix', async () => {
+    const gw = createGovernedProxyServer(createBaseConfig(localBase, cloudBase), {
+      sleepFn: async () => {},
+    });
+    serversToClose.push(gw.server);
+    const gwUrl = await startServer(gw.server);
+
+    const adminHeaders = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${ADMIN_KEY}`,
+    };
+
+    // 400: missing tenantId
+    const missingTenant = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Bad Key',
+        rpmLimit: 10,
+        tpmLimit: 1000,
+        budgetUsd: 1,
+      }),
+    });
+    assert.equal(missingTenant.status, 400);
+
+    // 400: negative rpmLimit
+    const negRpm = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        tenantId: 't-bad',
+        name: 'Neg RPM',
+        rpmLimit: -5,
+        tpmLimit: 1000,
+        budgetUsd: 1,
+      }),
+    });
+    assert.equal(negRpm.status, 400);
+
+    // 400: negative budgetUsd
+    const negBudget = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        tenantId: 't-bad',
+        name: 'Neg Budget',
+        rpmLimit: 10,
+        tpmLimit: 1000,
+        budgetUsd: -0.5,
+      }),
+    });
+    assert.equal(negBudget.status, 400);
+
+    // 400: invalid expiresAt
+    const badExpiry = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        tenantId: 't-bad',
+        name: 'Bad Expiry',
+        rpmLimit: 10,
+        tpmLimit: 1000,
+        budgetUsd: 1,
+        expiresAt: 'not-a-valid-date',
+      }),
+    });
+    assert.equal(badExpiry.status, 400);
+
+    // Create valid deterministic key first
+    const validKey = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        id: 'key_dup_test',
+        rawKey: 'gw-11112222-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        tenantId: 't-dup',
+        name: 'Dup Test',
+        rpmLimit: 10,
+        tpmLimit: 1000,
+        budgetUsd: 1,
+      }),
+    });
+    assert.equal(validKey.status, 201);
+
+    // 409: duplicate id
+    const dupId = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        id: 'key_dup_test',
+        tenantId: 't-dup',
+        name: 'Dup ID',
+        rpmLimit: 10,
+        tpmLimit: 1000,
+        budgetUsd: 1,
+      }),
+    });
+    assert.equal(dupId.status, 409);
+
+    // 409: duplicate rawKey
+    const dupRaw = await fetch(`${gwUrl}/admin/keys`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        id: 'key_dup_test_2',
+        rawKey: 'gw-11112222-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        tenantId: 't-dup',
+        name: 'Dup RawKey',
+        rpmLimit: 10,
+        tpmLimit: 1000,
+        budgetUsd: 1,
+      }),
+    });
+    assert.equal(dupRaw.status, 409);
+
+    // 404: revoke nonexistent key
+    const revokeMissing = await fetch(`${gwUrl}/admin/keys/nonexistent/revoke`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ADMIN_KEY}` },
+    });
+    assert.equal(revokeMissing.status, 404);
+    const revokeMissingBody = (await revokeMissing.json()) as {
+      error: { code: string };
+    };
+    assert.equal(revokeMissingBody.error.code, 'key_not_found');
   });
 });

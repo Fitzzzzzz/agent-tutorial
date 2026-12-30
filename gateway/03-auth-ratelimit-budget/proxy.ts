@@ -1,7 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import type {
-  BudgetSnapshot,
   CreateKeyInput,
   GatewayRequestLog,
   GovernedGatewayConfig,
@@ -490,8 +489,17 @@ function buildForwardedPayload(
   isStream: boolean,
 ): string {
   const forwarded: Record<string, unknown> = { ...body, model };
-  if (isStream && forwarded.stream_options === undefined) {
-    forwarded.stream_options = { include_usage: true };
+  if (isStream) {
+    const existingStreamOptions =
+      forwarded.stream_options &&
+      typeof forwarded.stream_options === 'object' &&
+      !Array.isArray(forwarded.stream_options)
+        ? (forwarded.stream_options as Record<string, unknown>)
+        : {};
+    forwarded.stream_options = {
+      ...existingStreamOptions,
+      include_usage: true,
+    };
   }
   return JSON.stringify(forwarded);
 }
@@ -856,7 +864,6 @@ interface AdmissionGranted {
   rateLimitReservation: RateLimitReservation;
   rateLimitSnapshot: RateLimitSnapshot;
   budgetReservation: BudgetReservation;
-  budgetSnapshot: BudgetSnapshot;
 }
 
 type AdmissionResult = AdmissionGranted | { ok: false };
@@ -1026,7 +1033,7 @@ async function runGovernanceAdmission(
   return {
     ok: true, key, body, clientModel, isStream, resolution, estimatedTokens,
     rateLimitReservation: rl.reservation, rateLimitSnapshot: rl.snapshot,
-    budgetReservation: budgetRes.reservation, budgetSnapshot: budgetRes.snapshot,
+    budgetReservation: budgetRes.reservation,
   };
 }
 // #endregion governance-pipeline
@@ -1484,11 +1491,67 @@ async function handleChatCompletions(
     clientModel,
     isStream,
     resolution,
+    estimatedTokens,
     rateLimitReservation,
     rateLimitSnapshot,
     budgetReservation,
   } = admission;
   const rlPolicy = { rpmLimit: key.rpmLimit, tpmLimit: key.tpmLimit };
+
+  const settleSuccess = (
+    candidate: ResolvedCandidate,
+    usage: {
+      promptTokens: number | null;
+      completionTokens: number | null;
+      totalTokens: number | null;
+      cachedTokens: number | null;
+    },
+  ) => {
+    const hasReportedUsage =
+      usage.totalTokens !== null ||
+      usage.promptTokens !== null ||
+      usage.completionTokens !== null;
+    const promptTokens = usage.promptTokens ?? 0;
+    const completionTokens = usage.completionTokens ?? 0;
+    const cachedTokens = usage.cachedTokens ?? 0;
+
+    if (hasReportedUsage) {
+      const actualTotalTokens =
+        usage.totalTokens ?? promptTokens + completionTokens;
+      rateLimiter.reconcile(rateLimitReservation, actualTotalTokens);
+      return budgetLedger.commit(budgetReservation, {
+        timestamp,
+        requestId,
+        tenantId: key.tenantId,
+        keyId: key.id,
+        upstreamId: candidate.upstream.id,
+        model: candidate.model,
+        promptTokens,
+        completionTokens,
+        cachedTokens,
+      });
+    }
+
+    // 上游 200 但未上报 usage：保守按 estimatedTokens 扣减 TPM，付费上游按预占费用结算防白嫖
+    rateLimiter.reconcile(rateLimitReservation, estimatedTokens);
+    const upstreamPricing = budgetLedger.getPricing(candidate.upstream.id);
+    const isPaidUpstream =
+      upstreamPricing.inputPerMillionUsd > 0 ||
+      upstreamPricing.cachedInputPerMillionUsd > 0 ||
+      upstreamPricing.outputPerMillionUsd > 0;
+    return budgetLedger.commit(budgetReservation, {
+      timestamp,
+      requestId,
+      tenantId: key.tenantId,
+      keyId: key.id,
+      upstreamId: candidate.upstream.id,
+      model: candidate.model,
+      promptTokens: 0,
+      completionTokens: 0,
+      cachedTokens: 0,
+      costUsd: isPaidUpstream ? budgetReservation.estimatedCostUsd : 0,
+    });
+  };
 
   const abortState = createRequestAbortState(res, config.requestTimeoutMs);
   let activeAttemptCleanup: (() => void) | null = null;
@@ -1794,7 +1857,15 @@ async function handleChatCompletions(
         rateLimiter.reconcile(rateLimitReservation, 0);
         if (!res.headersSent && !res.writableEnded) {
           sendOpenAIError(res, 504, errorMessage, 'gateway_timeout', requestId, {
-            extraHeaders: gatewayHeaders,
+            extraHeaders: buildGatewayHeaders({
+              requestId,
+              tenantId: key.tenantId,
+              upstreamId: candidate.upstream.id,
+              attempts,
+              fallbackUsed,
+              routeAlias: resolution.routeAlias,
+              rateLimitSnapshot: rateLimiter.peek(key.id, rlPolicy),
+            }),
           });
           statusCode = 504;
         } else {
@@ -1812,24 +1883,7 @@ async function handleChatCompletions(
         outcome = 'upstream_error';
       } else {
         breakers.recordSuccess(candidate.upstream.id);
-        const promptTokens = snap.usage.promptTokens ?? 0;
-        const completionTokens = snap.usage.completionTokens ?? 0;
-        const cachedTokens = snap.usage.cachedTokens ?? 0;
-        const actualTotalTokens =
-          snap.usage.totalTokens ?? promptTokens + completionTokens;
-
-        rateLimiter.reconcile(rateLimitReservation, actualTotalTokens);
-        const ledgerEntry = budgetLedger.commit(budgetReservation, {
-          timestamp,
-          requestId,
-          tenantId: key.tenantId,
-          keyId: key.id,
-          upstreamId: candidate.upstream.id,
-          model: candidate.model,
-          promptTokens,
-          completionTokens,
-          cachedTokens,
-        });
+        const ledgerEntry = settleSuccess(candidate, snap.usage);
         costUsd = ledgerEntry.costUsd;
         outcome = 'ok';
       }
@@ -1909,7 +1963,17 @@ async function handleChatCompletions(
         message,
         timedOut ? 'gateway_timeout' : 'gateway_error',
         requestId,
-        { extraHeaders: gatewayHeaders },
+        {
+          extraHeaders: buildGatewayHeaders({
+            requestId,
+            tenantId: key.tenantId,
+            upstreamId: candidate.upstream.id,
+            attempts,
+            fallbackUsed,
+            routeAlias: resolution.routeAlias,
+            rateLimitSnapshot: rateLimiter.peek(key.id, rlPolicy),
+          }),
+        },
       );
       logStore.record(
         buildBaseLog({
@@ -1945,24 +2009,7 @@ async function handleChatCompletions(
       hasOutput: parsed.hasOutput,
     });
 
-    const promptTokens = parsed.usage.promptTokens ?? 0;
-    const completionTokens = parsed.usage.completionTokens ?? 0;
-    const cachedTokens = parsed.usage.cachedTokens ?? 0;
-    const actualTotalTokens =
-      parsed.usage.totalTokens ?? promptTokens + completionTokens;
-
-    rateLimiter.reconcile(rateLimitReservation, actualTotalTokens);
-    const ledgerEntry = budgetLedger.commit(budgetReservation, {
-      timestamp,
-      requestId,
-      tenantId: key.tenantId,
-      keyId: key.id,
-      upstreamId: candidate.upstream.id,
-      model: candidate.model,
-      promptTokens,
-      completionTokens,
-      cachedTokens,
-    });
+    const ledgerEntry = settleSuccess(candidate, parsed.usage);
 
     logStore.record({
       requestId,
