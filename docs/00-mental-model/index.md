@@ -83,4 +83,4 @@ flowchart LR
 | [02. 多上游路由与容灾熔断](/gateway/02-routing-resilience/) | `gateway/02-routing-resilience` | 模型别名路由、主备 Fallback、超时退避重试与熔断器状态机 |
 | [03. 虚拟 Key 鉴权、限流与预算](/gateway/03-auth-ratelimit-budget/) | `gateway/03-auth-ratelimit-budget` | 虚拟 API Key 分发、令牌桶 RPM/TPM 限流、多租户成本账本与预算卡控 |
 | [04. Agent-Aware 网关能力与全栈 SDK](/gateway/04-agent-aware-gateway/) | `src/gateway/` + `gateway/04-agent-aware-gateway` | 可复用推理网关 SDK、Session/Prefix KV Cache 粘性亲和、输入输出安全护栏、全栈双 SDK 切流与双端 `x-trace-id` 关联 |
-| 05. 底层推理引擎实验室 | `gateway/05-inference-engine-lab` | 接入本地 `mlx-lm` / Ollama / vLLM，实测 Chat Template、KV/Prefix Cache 与 Prefill/Decode 性能归因 |
+| [05. 底层推理引擎实验室](/gateway/05-inference-engine-lab/) | `gateway/05-inference-engine-lab` | PagedAttention+CoW / Continuous Batching / PD 分离离线仿真 + 本地引擎 Prefill / Prefix Cache / 并发干扰 / Thinking 预算实测归因 |

@@ -104,6 +104,7 @@ export default withMermaid({
             { text: '02. 多上游路由与容灾熔断', link: '/gateway/02-routing-resilience/' },
             { text: '03. 虚拟 Key 鉴权、限流与预算', link: '/gateway/03-auth-ratelimit-budget/' },
             { text: '04. Agent-Aware 网关与全栈 SDK', link: '/gateway/04-agent-aware-gateway/' },
+            { text: '05. 底层推理引擎实验室', link: '/gateway/05-inference-engine-lab/' },
           ],
         },
       ],
