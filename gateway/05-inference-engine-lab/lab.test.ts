@@ -28,6 +28,16 @@ import {
   simulateDisaggregatedPd,
   simulateStaticBatching,
 } from './scheduler-sim.js';
+import {
+  buildTokenPaddedText,
+  runBenchmarkSuites,
+} from './bench-suites.js';
+import {
+  renderBenchmarkConsole,
+  renderMarkdownReport,
+  renderSimulationConsole,
+} from './renderer.js';
+import { formatHelpText, parseCliArgs } from './index.js';
 import type { ChatMessage, KvRequestSpec, ToolDefinition } from './types.js';
 
 function sleep(ms: number): Promise<void> {
@@ -957,4 +967,278 @@ test('simulateDisaggregatedPd handles outputTokens === 1 and reuses slots on sam
     maxBatchSize: 0,
   });
   assert.equal(clamped.traces.length, 3);
+});
+
+async function createStatefulMockEngine(): Promise<{
+  baseUrl: string;
+  close: () => Promise<void>;
+}> {
+  let lastRenderedPrompt = '';
+  let prefillStallUntil = 0;
+
+  return createMockServer(async (req, bodyText, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          object: 'list',
+          data: [{ id: 'mock-qwen4-local' }],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      const payload = JSON.parse(bodyText) as {
+        messages?: ChatMessage[];
+        tools?: ToolDefinition[];
+        max_tokens?: number;
+      };
+      const messages = payload.messages ?? [];
+      const tools = payload.tools;
+      const maxTokens = Math.max(1, payload.max_tokens ?? 16);
+
+      const rendered = renderChatMlApprox(messages, tools);
+      const promptTokens = Math.max(1, Math.round(rendered.length / 4));
+
+      // Compute shared prefix against the previous request's rendered prompt
+      let lcpChars = 0;
+      const minLen = Math.min(rendered.length, lastRenderedPrompt.length);
+      while (
+        lcpChars < minLen &&
+        rendered.charCodeAt(lcpChars) === lastRenderedPrompt.charCodeAt(lcpChars)
+      ) {
+        lcpChars += 1;
+      }
+
+      // Only count meaningful prefix hits beyond ChatML header (<|im_start|>system\n)
+      const headerLen = '<|im_start|>system\n'.length;
+      const cachedTokens =
+        lcpChars > headerLen + 32
+          ? Math.min(promptTokens, Math.floor(lcpChars / 4))
+          : 0;
+      lastRenderedPrompt = rendered;
+
+      const uncachedTokens = Math.max(0, promptTokens - cachedTokens);
+      const prefillDelayMs = Math.max(4, Math.round((uncachedTokens / 100) * 2.5));
+
+      // Simulate colocated prefill stall when a long prompt arrives while decode streams run
+      if (rendered.length > 1500) {
+        const stallEnd = Date.now() + Math.max(35, prefillDelayMs);
+        if (stallEnd > prefillStallUntil) {
+          prefillStallUntil = stallEnd;
+        }
+      }
+
+      await sleep(prefillDelayMs);
+
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+
+      for (let i = 0; i < maxTokens; i += 1) {
+        const now = Date.now();
+        if (rendered.length <= 1500 && prefillStallUntil > now) {
+          await sleep(prefillStallUntil - now);
+        }
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: `tok${i} ` } }],
+          })}\n\n`,
+        );
+        if (i < maxTokens - 1) {
+          await sleep(4);
+        }
+      }
+
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [],
+          usage: {
+            prompt_tokens: promptTokens,
+            completion_tokens: maxTokens,
+            prompt_tokens_details: { cached_tokens: cachedTokens },
+          },
+        })}\n\n`,
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+}
+
+test('buildTokenPaddedText produces deterministic nonce-prefixed text near target token length', () => {
+  const a = buildTokenPaddedText(256, 'nonce-a');
+  const b = buildTokenPaddedText(256, 'nonce-b');
+  assert.ok(a.startsWith('[run-nonce:nonce-a] '));
+  assert.ok(b.startsWith('[run-nonce:nonce-b] '));
+  assert.notEqual(a, b);
+  assert.ok(Math.abs(a.length - 256 * 4) <= 64);
+});
+
+test('runBenchmarkSuites executes all 4 suites against a mock OpenAI SSE engine', async () => {
+  const engine = await createStatefulMockEngine();
+  const progressLines: string[] = [];
+
+  try {
+    const report = await runBenchmarkSuites({
+      baseUrl: engine.baseUrl,
+      apiKey: 'local-test-key',
+      warmup: false,
+      prefillTargets: [128, 256, 512, 1024],
+      prefillMaxTokens: 6,
+      prefixTargetTokens: 400,
+      prefixMaxTokens: 6,
+      concurrencyLevels: [1, 2, 4],
+      concurrencyPromptTokens: 128,
+      concurrencyMaxTokens: 6,
+      interferenceShortMaxTokens: 12,
+      interferenceLongPromptTokens: 600,
+      interferenceDelayMs: 15,
+      thinkingConciseMaxTokens: 6,
+      thinkingDeepMaxTokens: 16,
+      onProgress: (line) => progressLines.push(line),
+    });
+
+    assert.equal(report.model, 'mock-qwen4-local');
+    assert.deepEqual(report.suites, ['prefill', 'prefix', 'concurrency', 'thinking']);
+    assert.ok(progressLines.length > 0);
+
+    // Suite 1: Prefill scaling with strict nonce isolation
+    assert.ok(report.prefill);
+    assert.equal(report.prefill.points.length, 4);
+    for (const pt of report.prefill.points) {
+      assert.equal(pt.probe.ok, true);
+      assert.equal(pt.probe.cachedTokens, 0);
+    }
+    assert.ok(report.prefill.ttftGrowthRatio !== null && report.prefill.ttftGrowthRatio > 0);
+
+    // Suite 2: Prefix Cache alignment & hit/bust contrast
+    assert.ok(report.prefix);
+    assert.equal(report.prefix.coldMiss.probe.ok, true);
+    assert.equal(report.prefix.warmHit.probe.ok, true);
+    assert.equal(report.prefix.prefixBust.probe.ok, true);
+    assert.ok(
+      report.prefix.warmHit.probe.cachedTokens !== null &&
+        report.prefix.warmHit.probe.cachedTokens > 0,
+      `expected warmHit cachedTokens > 0, got ${report.prefix.warmHit.probe.cachedTokens}`,
+    );
+    assert.equal(report.prefix.prefixBust.probe.cachedTokens, 0);
+    assert.ok(report.prefix.hitVsColdAlignment.lcpRatio > 0.7);
+    assert.ok(report.prefix.bustVsColdAlignment.lcpRatio < 0.1);
+    assert.ok(report.prefix.ttftSpeedupHitVsMiss !== null);
+    assert.ok(report.prefix.ttftPenaltyBustVsHit !== null);
+
+    // Suite 3: Concurrency scaling + interference
+    assert.ok(report.concurrency);
+    assert.deepEqual(
+      report.concurrency.levels.map((l) => l.concurrency),
+      [1, 2, 4],
+    );
+    for (const lvl of report.concurrency.levels) {
+      assert.equal(lvl.probes.length, lvl.concurrency);
+      assert.ok(lvl.probes.every((p) => p.ok));
+      assert.ok(lvl.aggregateDecodeTokPerSec !== null && lvl.aggregateDecodeTokPerSec > 0);
+    }
+    assert.equal(report.concurrency.interference.baselineShort.ok, true);
+    assert.equal(report.concurrency.interference.interferedShort.ok, true);
+    assert.equal(report.concurrency.interference.longPrefill.ok, true);
+    assert.ok(report.concurrency.interference.maxItlAmplification !== null);
+
+    // Suite 4: Thinking / Output budget dominance
+    assert.ok(report.thinking);
+    assert.equal(report.thinking.concise.probe.ok, true);
+    assert.equal(report.thinking.deep.probe.ok, true);
+    assert.ok(
+      report.thinking.deep.probe.completionTokens !== null &&
+        report.thinking.concise.probe.completionTokens !== null &&
+        report.thinking.deep.probe.completionTokens >
+          report.thinking.concise.probe.completionTokens,
+    );
+    assert.ok(report.thinking.totalTimeRatio !== null && report.thinking.totalTimeRatio > 0);
+
+    // Renderer verification for both console and markdown outputs
+    const simReport = runAllSimulations();
+    const simConsole = renderSimulationConsole(simReport);
+    assert.ok(simConsole.includes('[Sim]'));
+    assert.ok(simConsole.includes('[KV]'));
+    assert.ok(simConsole.includes('[Scheduler]'));
+    assert.ok(simConsole.includes('[S]'));
+    assert.ok(simConsole.includes('Slot 0'));
+
+    const benchConsole = renderBenchmarkConsole(report);
+    assert.ok(benchConsole.includes('[Bench]'));
+    assert.ok(benchConsole.includes('[Engine]'));
+    assert.ok(benchConsole.includes('mock-qwen4-local'));
+    assert.ok(benchConsole.includes('prefix_bust'));
+    assert.ok(benchConsole.includes('Interference'));
+
+    const md = renderMarkdownReport({ sim: simReport, bench: report });
+    assert.ok(md.includes('# '));
+    assert.ok(md.includes('|'));
+    assert.ok(md.includes('```text'));
+    assert.ok(md.includes('mock-qwen4-local'));
+  } finally {
+    await engine.close();
+  }
+});
+
+test('parseCliArgs handles defaults, all flags, comma suites, and rejects invalid inputs', () => {
+  const defaults = parseCliArgs([], {});
+  assert.equal(defaults.mode, 'sim');
+  assert.deepEqual(defaults.suites, ['prefill', 'prefix', 'concurrency', 'thinking']);
+  assert.equal(defaults.baseUrl, 'http://127.0.0.1:8080/v1');
+  assert.equal(defaults.apiKey, 'local-dev-key');
+  assert.equal(defaults.model, '');
+  assert.equal(defaults.timeoutMs, 120000);
+  assert.equal(defaults.saveDir, undefined);
+  assert.equal(defaults.json, false);
+  assert.equal(defaults.warmup, true);
+  assert.equal(defaults.help, false);
+
+  const custom = parseCliArgs(
+    [
+      '--mode',
+      'all',
+      '--suite',
+      'prefix,prefill',
+      '--base-url',
+      'http://127.0.0.1:9000/v1',
+      '--api-key=secret-123',
+      '--model',
+      'Qwen3-4B',
+      '--timeout-ms',
+      '45000',
+      '--save',
+      '.lab-out',
+      '--json',
+      '--no-warmup',
+    ],
+    {},
+  );
+  assert.equal(custom.mode, 'all');
+  assert.deepEqual(custom.suites, ['prefill', 'prefix']);
+  assert.equal(custom.baseUrl, 'http://127.0.0.1:9000/v1');
+  assert.equal(custom.apiKey, 'secret-123');
+  assert.equal(custom.model, 'Qwen3-4B');
+  assert.equal(custom.timeoutMs, 45000);
+  assert.equal(custom.saveDir, '.lab-out');
+  assert.equal(custom.json, true);
+  assert.equal(custom.warmup, false);
+  assert.equal(custom.help, false);
+
+  const helpFlag = parseCliArgs(['--help'], {});
+  assert.equal(helpFlag.help, true);
+  assert.ok(formatHelpText().includes('--mode'));
+
+  assert.throws(() => parseCliArgs(['--mode', 'invalid'], {}), /mode/i);
+  assert.throws(() => parseCliArgs(['--suite', 'prefill,unknown'], {}), /suite/i);
+  assert.throws(() => parseCliArgs(['--timeout-ms', '0'], {}), /timeout-ms/i);
+  assert.throws(() => parseCliArgs(['--unknown-flag'], {}), /未知参数|unknown/i);
 });
