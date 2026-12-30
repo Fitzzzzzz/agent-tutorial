@@ -177,7 +177,7 @@ sequenceDiagram
 
 ### 步骤 1：准备本地 OpenAI 兼容推理引擎
 
-任选一种本地（或远端）OpenAI 兼容推理后端启动。以 Apple Silicon 上使用 `mlx-lm` 运行本地 Qwen 模型为例：
+如果尚未在本地下载并部署 Qwen 模型，请先阅读前置章节 [00. 下载与本地部署 Qwen 模型](/gateway/00-local-model-deploy/)。已准备就绪后，任选一种本地（或远端）OpenAI 兼容推理后端启动（以 Apple Silicon 上使用 `mlx-lm` 运行本地 Qwen 模型为例）：
 
 ```bash
 # 方式 A：Apple Silicon 本地 mlx_lm.server（开启 Prefix KV Cache）

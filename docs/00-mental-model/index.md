@@ -74,10 +74,11 @@ flowchart LR
 | [06. 子 Agent 调度与上下文隔离](/harness/06-subagents/) | `harness/06-subagents` | 子 Agent 调度与上下文隔离 |
 | [07. 事件流、GUI 与可观测评测](/harness/07-ui-and-observability/) | `harness/07-event-stream-ui` | Headless 事件协议、CLI/Web GUI、Trace 与 Eval |
 
-### 第 2 篇：推理网关渐进实战（`gateway/01` ~ `gateway/05`）
+### 第 2 篇：推理网关渐进实战（`gateway/00` ~ `gateway/05`）
 
 | 阶段 | 源码目录 | 核心突破 |
 | :--- | :--- | :--- |
+| [00. 下载与本地部署 Qwen 模型](/gateway/00-local-model-deploy/) | *前置环境准备* | 从 Hugging Face 选型与下载量化 Qwen 权重、剖析权重目录、`mlx_lm.server` / vLLM / Ollama 本地起服与冒烟验证 |
 | [01. 本地推理引擎与最小透明代理](/gateway/01-minimal-proxy/) | `gateway/01-minimal-proxy` | OpenAI 兼容代理、零缓冲 SSE 透传、TTFT / TPOT / Token 观测日志 |
 | 02. 多上游路由与容灾熔断 | `gateway/02-routing-resilience` | 模型别名路由、主备 Fallback、超时退避重试与熔断器状态机 |
 | 03. 虚拟 Key 鉴权、限流与预算 | `gateway/03-auth-ratelimit-budget` | 虚拟 API Key 分发、令牌桶 RPM/TPM 限流、多租户成本账本与预算卡控 |

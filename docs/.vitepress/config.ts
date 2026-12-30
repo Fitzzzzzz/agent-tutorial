@@ -99,6 +99,7 @@ export default withMermaid({
         {
           text: '第 2 篇：推理网关渐进实战',
           items: [
+            { text: '00. 下载与本地部署 Qwen 模型', link: '/gateway/00-local-model-deploy/' },
             { text: '01. 本地推理引擎与最小透明代理', link: '/gateway/01-minimal-proxy/' },
           ],
         },
