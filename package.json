@@ -26,6 +26,8 @@
     "test:gateway01": "tsx --test gateway/01-minimal-proxy/*.test.ts",
     "gateway:02": "tsx gateway/02-routing-resilience/index.ts",
     "test:gateway02": "tsx --test gateway/02-routing-resilience/*.test.ts",
+    "gateway:03": "tsx gateway/03-auth-ratelimit-budget/index.ts",
+    "test:gateway03": "tsx --test gateway/03-auth-ratelimit-budget/*.test.ts",
     "eval": "tsx evals/offline.eval.ts",
     "eval:live": "tsx evals/live.eval.ts",
     "typecheck": "tsc --noEmit"

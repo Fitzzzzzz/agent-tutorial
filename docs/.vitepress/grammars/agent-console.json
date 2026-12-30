@@ -68,7 +68,7 @@
     },
     {
       "name": "meta.runtime-event.agent-console",
-      "match": "^(\\s*)(\\[(?:Compaction|熔断|Approval|Policy|Sandbox|Error|Memory|Skill|MCP|Trace|Eval|PASS|FAIL|Gateway|Engine|Router|CircuitBreaker|Fallback|Subagent(?:\\s+#\\d+)?)\\])(.*)$",
+      "match": "^(\\s*)(\\[(?:Compaction|熔断|Approval|Policy|Sandbox|Error|Memory|Skill|MCP|Trace|Eval|PASS|FAIL|Gateway|Engine|Router|CircuitBreaker|Fallback|Auth|RateLimit|Budget|Admin|Subagent(?:\\s+#\\d+)?)\\])(.*)$",
       "captures": {
         "2": { "name": "variable.parameter.tag.runtime.agent-console" },
         "3": { "name": "string.unquoted.runtime-detail.agent-console" }
@@ -85,7 +85,7 @@
     },
     {
       "name": "meta.status-kv.agent-console",
-      "match": "^(\\s+)(Session|活跃消息数|估算 Token|上次 API 实测|Workspace|本会话已放行工具|硬拒绝规则|Memory 目录|MCP 服务|Trace 目录|累计派发|角色分布|内部消化|主上下文回传|上下文隔离收益|Upstream|TTFT|TPOT|吞吐|日志目录|观测端点|路由表|上游状态|熔断)(:)(.*)$",
+      "match": "^(\\s+)(Session|活跃消息数|估算 Token|上次 API 实测|Workspace|本会话已放行工具|硬拒绝规则|Memory 目录|MCP 服务|Trace 目录|累计派发|角色分布|内部消化|主上下文回传|上下文隔离收益|Upstream|TTFT|TPOT|吞吐|日志目录|观测端点|路由表|上游状态|熔断|租户|预算|限流|Admin)(:)(.*)$",
       "captures": {
         "2": { "name": "support.function.status-key.agent-console" },
         "3": { "name": "punctuation.separator.agent-console" },
