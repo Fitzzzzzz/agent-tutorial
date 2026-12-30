@@ -70,17 +70,22 @@ function parseSuites(raw: string): BenchmarkSuiteName[] {
   if (tokens.length === 0) {
     throw new Error('参数 --suite 不能为空');
   }
-  if (tokens.includes('all')) {
-    return [...CANONICAL_BENCHMARK_SUITES];
-  }
+  let hasAll = false;
   const selected = new Set<BenchmarkSuiteName>();
   for (const token of tokens) {
+    if (token === 'all') {
+      hasAll = true;
+      continue;
+    }
     if (!VALID_SUITES.has(token as BenchmarkSuiteName)) {
       throw new Error(
         `无效的 --suite 名称: ${token}（可选: prefill, prefix, concurrency, thinking, all）`,
       );
     }
     selected.add(token as BenchmarkSuiteName);
+  }
+  if (hasAll) {
+    return [...CANONICAL_BENCHMARK_SUITES];
   }
   return CANONICAL_BENCHMARK_SUITES.filter((name) => selected.has(name));
 }
@@ -222,8 +227,10 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     );
     fs.writeFileSync(mdPath, renderMarkdownReport({ sim, bench }), 'utf8');
     if (!options.json) {
-      console.error(`[Sim] 已保存报告: ${jsonPath}`);
-      console.error(`[Sim] 已保存报告: ${mdPath}`);
+      const saveTag =
+        sim && !bench ? '[Sim]' : bench && !sim ? '[Bench]' : '[Engine]';
+      console.error(`${saveTag} 已保存报告: ${jsonPath}`);
+      console.error(`${saveTag} 已保存报告: ${mdPath}`);
     }
   }
 

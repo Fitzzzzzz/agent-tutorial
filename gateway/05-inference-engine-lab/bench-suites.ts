@@ -446,7 +446,7 @@ export async function runConcurrencySuite(
     const decodeSpeeds = okProbes
       .map((p) => p.decodeTokensPerSec)
       .filter((v): v is number => v !== null);
-    const maxItls = probes
+    const maxItls = okProbes
       .map((p) => p.maxItlMs)
       .filter((v): v is number => v !== null);
 
@@ -549,6 +549,7 @@ export async function runConcurrencySuite(
   const maxItlAmplification =
     baselineShort.ok &&
     interferedShort.ok &&
+    longPrefill.ok &&
     baselineShort.maxItlMs !== null &&
     interferedShort.maxItlMs !== null &&
     baselineShort.maxItlMs > 0

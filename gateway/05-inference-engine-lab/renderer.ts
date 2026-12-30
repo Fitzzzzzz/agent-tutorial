@@ -337,12 +337,13 @@ export function renderBenchmarkConsole(report: BenchmarkRunReport): string {
     const cc = report.concurrency;
     lines.push('[Bench] Suite 3: Concurrency Scaling & Prefill-Decode Interference');
     lines.push(
-      `  ${padRight('Level', 8)} | ${padLeft('WallMs', 9)} | ${padLeft('AvgTTFT', 9)} | ${padLeft('MaxTTFT', 9)} | ${padLeft('AvgDec(t/s)', 11)} | ${padLeft('AggDec(t/s)', 11)} | ${padLeft('MaxITL', 9)}`,
+      `  ${padRight('Level', 8)} | ${padLeft('OK', 5)} | ${padLeft('WallMs', 9)} | ${padLeft('AvgTTFT', 9)} | ${padLeft('MaxTTFT', 9)} | ${padLeft('AvgDec(t/s)', 11)} | ${padLeft('AggDec(t/s)', 11)} | ${padLeft('MaxITL', 9)}`,
     );
-    lines.push('  ' + '-'.repeat(80));
+    lines.push('  ' + '-'.repeat(88));
     for (const lvl of cc.levels) {
+      const okCount = lvl.probes.filter((p) => p.ok).length;
       lines.push(
-        `  ${padRight(`C=${lvl.concurrency}`, 8)} | ${padLeft(fmtNum(lvl.wallClockMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(lvl.avgTtftMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(lvl.maxTtftMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(lvl.avgDecodeTokPerSec, 1), 11)} | ${padLeft(fmtNum(lvl.aggregateDecodeTokPerSec, 1), 11)} | ${padLeft(fmtNum(lvl.maxItlMs, 1, 'ms'), 9)}`,
+        `  ${padRight(`C=${lvl.concurrency}`, 8)} | ${padLeft(`${okCount}/${lvl.concurrency}`, 5)} | ${padLeft(fmtNum(lvl.wallClockMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(lvl.avgTtftMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(lvl.maxTtftMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(lvl.avgDecodeTokPerSec, 1), 11)} | ${padLeft(fmtNum(lvl.aggregateDecodeTokPerSec, 1), 11)} | ${padLeft(fmtNum(lvl.maxItlMs, 1, 'ms'), 9)}`,
       );
     }
     lines.push('');
@@ -368,13 +369,15 @@ export function renderBenchmarkConsole(report: BenchmarkRunReport): string {
     const th = report.thinking;
     lines.push('[Bench] Suite 4: Thinking / Output Budget（短输出 vs 长推理延迟结构）');
     lines.push(
-      `  ${padRight('Mode', 10)} | ${padLeft('MaxTok', 6)} | ${padLeft('OutTok', 6)} | ${padLeft('TTFT', 9)} | ${padLeft('DecodeMs', 9)} | ${padLeft('TotalMs', 9)} | ${padLeft('Prefill%', 8)} | ${padLeft('Decode%', 8)}`,
+      `  ${padRight('Mode', 10)} | ${padLeft('Status', 8)} | ${padLeft('MaxTok', 6)} | ${padLeft('OutTok', 6)} | ${padLeft('Reason/Content', 14)} | ${padLeft('TTFT', 9)} | ${padLeft('DecodeMs', 9)} | ${padLeft('TotalMs', 9)} | ${padLeft('Prefill%', 8)} | ${padLeft('Decode%', 8)}`,
     );
-    lines.push('  ' + '-'.repeat(82));
+    lines.push('  ' + '-'.repeat(114));
     for (const c of [th.concise, th.deep]) {
       const p = c.probe;
+      const outTok = p.ok ? (p.completionTokens ?? p.chunkCount) : null;
+      const charRatio = p.ok ? `${p.reasoningChars}/${p.contentChars}` : '-';
       lines.push(
-        `  ${padRight(c.label, 10)} | ${padLeft(String(c.maxTokens), 6)} | ${padLeft(fmtInt(p.completionTokens ?? p.chunkCount), 6)} | ${padLeft(fmtNum(p.ttftMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(p.decodeMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(p.totalMs, 1, 'ms'), 9)} | ${padLeft(fmtPct(c.prefillSharePct), 8)} | ${padLeft(fmtPct(c.decodeSharePct), 8)}`,
+        `  ${padRight(c.label, 10)} | ${padLeft(formatProbeStatus(p), 8)} | ${padLeft(String(c.maxTokens), 6)} | ${padLeft(fmtInt(outTok), 6)} | ${padLeft(charRatio, 14)} | ${padLeft(fmtNum(p.ttftMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(p.decodeMs, 1, 'ms'), 9)} | ${padLeft(fmtNum(p.totalMs, 1, 'ms'), 9)} | ${padLeft(fmtPct(c.prefillSharePct), 8)} | ${padLeft(fmtPct(c.decodeSharePct), 8)}`,
       );
     }
     lines.push(
@@ -535,12 +538,13 @@ export function renderMarkdownReport(input: {
       sections.push('### Suite 3: Concurrency & Prefill-Decode Interference');
       sections.push('');
       sections.push(
-        '| Concurrency | Wall Clock (ms) | Avg TTFT (ms) | Max TTFT (ms) | Avg Decode (tok/s) | Aggregate Decode (tok/s) | Max ITL (ms) |',
+        '| Concurrency | OK | Wall Clock (ms) | Avg TTFT (ms) | Max TTFT (ms) | Avg Decode (tok/s) | Aggregate Decode (tok/s) | Max ITL (ms) |',
       );
-      sections.push('| ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+      sections.push('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
       for (const lvl of cc.levels) {
+        const okCount = lvl.probes.filter((p) => p.ok).length;
         sections.push(
-          `| ${lvl.concurrency} | ${fmtNum(lvl.wallClockMs)} | ${fmtNum(lvl.avgTtftMs)} | ${fmtNum(lvl.maxTtftMs)} | ${fmtNum(lvl.avgDecodeTokPerSec)} | ${fmtNum(lvl.aggregateDecodeTokPerSec)} | ${fmtNum(lvl.maxItlMs)} |`,
+          `| ${lvl.concurrency} | ${okCount}/${lvl.concurrency} | ${fmtNum(lvl.wallClockMs)} | ${fmtNum(lvl.avgTtftMs)} | ${fmtNum(lvl.maxTtftMs)} | ${fmtNum(lvl.avgDecodeTokPerSec)} | ${fmtNum(lvl.aggregateDecodeTokPerSec)} | ${fmtNum(lvl.maxItlMs)} |`,
         );
       }
       sections.push('');
@@ -555,13 +559,17 @@ export function renderMarkdownReport(input: {
       sections.push('### Suite 4: Thinking / Output Budget');
       sections.push('');
       sections.push(
-        '| Mode | Max Tokens | Output Tokens | TTFT (ms) | Decode (ms) | Total (ms) | Prefill Share | Decode Share |',
+        '| Mode | Status | Max Tokens | Output Tokens | Reason/Content Chars | TTFT (ms) | Decode (ms) | Total (ms) | Prefill Share | Decode Share |',
       );
-      sections.push('| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+      sections.push(
+        '| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      );
       for (const c of [th.concise, th.deep]) {
         const p = c.probe;
+        const outTok = p.ok ? (p.completionTokens ?? p.chunkCount) : null;
+        const charRatio = p.ok ? `${p.reasoningChars}/${p.contentChars}` : '-';
         sections.push(
-          `| ${c.label} | ${c.maxTokens} | ${fmtInt(p.completionTokens ?? p.chunkCount)} | ${fmtNum(p.ttftMs)} | ${fmtNum(p.decodeMs)} | ${fmtNum(p.totalMs)} | ${fmtPct(c.prefillSharePct)} | ${fmtPct(c.decodeSharePct)} |`,
+          `| ${c.label} | ${formatProbeStatus(p)} | ${c.maxTokens} | ${fmtInt(outTok)} | ${charRatio} | ${fmtNum(p.ttftMs)} | ${fmtNum(p.decodeMs)} | ${fmtNum(p.totalMs)} | ${fmtPct(c.prefillSharePct)} | ${fmtPct(c.decodeSharePct)} |`,
         );
       }
       sections.push('');

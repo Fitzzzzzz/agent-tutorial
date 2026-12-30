@@ -1239,6 +1239,159 @@ test('parseCliArgs handles defaults, all flags, comma suites, and rejects invali
 
   assert.throws(() => parseCliArgs(['--mode', 'invalid'], {}), /mode/i);
   assert.throws(() => parseCliArgs(['--suite', 'prefill,unknown'], {}), /suite/i);
+  assert.throws(() => parseCliArgs(['--suite', 'all,bogus'], {}), /suite/i);
   assert.throws(() => parseCliArgs(['--timeout-ms', '0'], {}), /timeout-ms/i);
+  assert.throws(() => parseCliArgs(['--timeout-ms', 'abc'], {}), /timeout-ms/i);
+  assert.throws(() => parseCliArgs(['--mode'], {}), /缺少值/);
+  assert.throws(() => parseCliArgs(['--mode', '--json'], {}), /缺少值/);
+  assert.throws(() => parseCliArgs(['--mode='], {}), /缺少值/);
+  assert.throws(() => parseCliArgs(['--save'], {}), /缺少值/);
   assert.throws(() => parseCliArgs(['--unknown-flag'], {}), /未知参数|unknown/i);
+
+  // Environment variable default resolution
+  const fromEnv = parseCliArgs([], {
+    LOCAL_ENGINE_HOST: '10.0.0.8',
+    LOCAL_ENGINE_PORT: '18080',
+    GATEWAY_UPSTREAM_API_KEY: 'env-api-key',
+    GATEWAY_UPSTREAM_MODEL: 'env-qwen-model',
+  });
+  assert.equal(fromEnv.baseUrl, 'http://10.0.0.8:18080/v1');
+  assert.equal(fromEnv.apiKey, 'env-api-key');
+  assert.equal(fromEnv.model, 'env-qwen-model');
+});
+
+test('runBenchmarkSuites and renderers handle HTTP 500 failed probes without NaN and guard interference validity', async () => {
+  // Part 1: Every completion returns HTTP 500
+  const failingServer = await createMockServer((req, _bodyText, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'mock-failing-engine' }] }));
+      return;
+    }
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'simulated engine failure' }));
+  });
+
+  try {
+    const report = await runBenchmarkSuites({
+      baseUrl: failingServer.baseUrl,
+      warmup: false,
+      prefillTargets: [128, 256],
+      prefillMaxTokens: 4,
+      prefixTargetTokens: 200,
+      prefixMaxTokens: 4,
+      concurrencyLevels: [1, 2],
+      concurrencyPromptTokens: 64,
+      concurrencyMaxTokens: 4,
+      interferenceShortMaxTokens: 6,
+      interferenceLongPromptTokens: 300,
+      interferenceDelayMs: 10,
+      thinkingConciseMaxTokens: 4,
+      thinkingDeepMaxTokens: 8,
+    });
+
+    assert.equal(report.model, 'mock-failing-engine');
+    assert.ok(report.prefill);
+    assert.ok(report.prefill.points.every((pt) => !pt.probe.ok && pt.probe.status === 500));
+    assert.equal(report.prefill.ttftGrowthRatio, null);
+    assert.equal(report.prefill.decodeSpeedRatio, null);
+
+    assert.ok(report.prefix);
+    assert.equal(report.prefix.coldMiss.probe.ok, false);
+    assert.equal(report.prefix.warmHit.probe.ok, false);
+    assert.equal(report.prefix.prefixBust.probe.ok, false);
+    assert.equal(report.prefix.ttftSpeedupHitVsMiss, null);
+    assert.equal(report.prefix.ttftPenaltyBustVsHit, null);
+
+    assert.ok(report.concurrency);
+    for (const lvl of report.concurrency.levels) {
+      assert.ok(lvl.probes.every((p) => !p.ok));
+      assert.equal(lvl.avgTtftMs, null);
+      assert.equal(lvl.maxTtftMs, null);
+      assert.equal(lvl.maxItlMs, null);
+      assert.equal(lvl.aggregateDecodeTokPerSec, null);
+    }
+    assert.equal(report.concurrency.interference.maxItlAmplification, null);
+
+    assert.ok(report.thinking);
+    assert.equal(report.thinking.concise.probe.ok, false);
+    assert.equal(report.thinking.deep.probe.ok, false);
+    assert.equal(report.thinking.concise.prefillSharePct, null);
+    assert.equal(report.thinking.concise.decodeSharePct, null);
+    assert.equal(report.thinking.deep.prefillSharePct, null);
+    assert.equal(report.thinking.deep.decodeSharePct, null);
+    assert.equal(report.thinking.totalTimeRatio, null);
+
+    const consoleOut = renderBenchmarkConsole(report);
+    const mdOut = renderMarkdownReport({ bench: report });
+    assert.ok(consoleOut.includes('ERR(500)'));
+    assert.ok(consoleOut.includes('0/2'));
+    assert.ok(consoleOut.includes('Reason/Content'));
+    assert.ok(!consoleOut.includes('NaN'));
+    assert.ok(mdOut.includes('ERR(500)'));
+    assert.ok(mdOut.includes('0/2'));
+    assert.ok(mdOut.includes('Reason/Content Chars'));
+    assert.ok(!mdOut.includes('NaN'));
+  } finally {
+    await failingServer.close();
+  }
+
+  // Part 2: Short streams succeed while injected longPrefill fails -> maxItlAmplification must be null
+  const partialFailServer = await createMockServer(async (req, bodyText, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'mock-partial-fail' }] }));
+      return;
+    }
+    const payload = JSON.parse(bodyText) as {
+      messages?: ChatMessage[];
+      max_tokens?: number;
+    };
+    const rendered = renderChatMlApprox(payload.messages ?? []);
+    if (rendered.length > 1000) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'long prefill OOM' }));
+      return;
+    }
+    const maxTokens = Math.max(1, payload.max_tokens ?? 6);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (let i = 0; i < maxTokens; i += 1) {
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: `t${i} ` } }] })}\n\n`,
+      );
+      if (i < maxTokens - 1) {
+        await sleep(4);
+      }
+    }
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [],
+        usage: { prompt_tokens: 64, completion_tokens: maxTokens },
+      })}\n\n`,
+    );
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+
+  try {
+    const partialReport = await runBenchmarkSuites({
+      baseUrl: partialFailServer.baseUrl,
+      suites: ['concurrency'],
+      warmup: false,
+      concurrencyLevels: [1],
+      concurrencyPromptTokens: 64,
+      concurrencyMaxTokens: 4,
+      interferenceShortMaxTokens: 6,
+      interferenceLongPromptTokens: 600,
+      interferenceDelayMs: 5,
+    });
+
+    assert.ok(partialReport.concurrency);
+    assert.equal(partialReport.concurrency.interference.baselineShort.ok, true);
+    assert.equal(partialReport.concurrency.interference.interferedShort.ok, true);
+    assert.equal(partialReport.concurrency.interference.longPrefill.ok, false);
+    assert.equal(partialReport.concurrency.interference.maxItlAmplification, null);
+  } finally {
+    await partialFailServer.close();
+  }
 });
