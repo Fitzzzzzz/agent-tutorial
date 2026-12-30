@@ -32,6 +32,8 @@
     "gateway:04:demo": "tsx gateway/04-agent-aware-gateway/fullstack-demo.ts",
     "test:gateway-sdk": "tsx --test src/gateway/*.test.ts",
     "test:gateway04": "tsx --test gateway/04-agent-aware-gateway/*.test.ts",
+    "gateway:05": "tsx gateway/05-inference-engine-lab/index.ts",
+    "test:gateway05": "tsx --test gateway/05-inference-engine-lab/*.test.ts",
     "eval": "tsx evals/offline.eval.ts",
     "eval:live": "tsx evals/live.eval.ts",
     "typecheck": "tsc --noEmit"
