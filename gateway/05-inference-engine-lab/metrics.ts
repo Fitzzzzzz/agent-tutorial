@@ -124,6 +124,7 @@ export function analyzePrefixAlignment(
   const renderedLenA = renderedA.length;
   const renderedLenB = renderedB.length;
   const minLen = Math.min(renderedLenA, renderedLenB);
+  const maxLen = Math.max(renderedLenA, renderedLenB);
 
   let lcpChars = 0;
   while (
@@ -135,7 +136,7 @@ export function analyzePrefixAlignment(
 
   const identical = renderedLenA === renderedLenB && lcpChars === minLen;
   const firstDiffOffset = identical ? -1 : lcpChars;
-  const lcpRatio = minLen === 0 ? 0 : lcpChars / minLen;
+  const lcpRatio = maxLen === 0 ? 0 : lcpChars / maxLen;
 
   let diffContextA = '';
   let diffContextB = '';
@@ -307,7 +308,8 @@ export async function probeChatCompletion(
 
       const contentPiece = typeof delta.content === 'string' ? delta.content : '';
       const reasoningPiece =
-        typeof delta.reasoning_content === 'string'
+        typeof delta.reasoning_content === 'string' &&
+        delta.reasoning_content.length > 0
           ? delta.reasoning_content
           : typeof delta.reasoning === 'string'
             ? delta.reasoning
@@ -373,20 +375,18 @@ export async function probeChatCompletion(
 
     let tpotMs: number | null = null;
     let tpotEstimated = false;
-    if (completionTokens !== null && decodeMs !== null) {
-      tpotEstimated = false;
-      if (completionTokens > 1 && decodeMs > 0) {
+    if (completionTokens !== null) {
+      if (completionTokens > 1 && decodeMs !== null && decodeMs > 0) {
         tpotMs = decodeMs / (completionTokens - 1);
-      } else if (completionTokens === 1) {
-        tpotMs = decodeMs;
       }
-    } else {
-      tpotEstimated = true;
-      if (itlMsList.length > 0) {
-        const sumItl = itlMsList.reduce((acc, v) => acc + v, 0);
+    } else if (chunkCount > 1) {
+      const sumItl = itlMsList.reduce((acc, v) => acc + v, 0);
+      if (itlMsList.length > 0 && sumItl > 0) {
         tpotMs = sumItl / itlMsList.length;
-      } else if (chunkCount > 1 && decodeMs !== null && decodeMs > 0) {
+        tpotEstimated = true;
+      } else if (decodeMs !== null && decodeMs > 0) {
         tpotMs = decodeMs / (chunkCount - 1);
+        tpotEstimated = true;
       }
     }
 
@@ -489,8 +489,8 @@ export async function resolveEngineModel(
 
     const json = (await response.json()) as {
       data?: Array<{ id?: unknown }>;
-    };
-    const firstValid = json.data?.find(
+    } | null;
+    const firstValid = json?.data?.find(
       (item) => typeof item?.id === 'string' && item.id.trim().length > 0,
     );
     if (!firstValid || typeof firstValid.id !== 'string') {

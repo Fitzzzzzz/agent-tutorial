@@ -357,3 +357,159 @@ test('resolveEngineModel returns explicit model or queries GET /models', async (
     await server.close();
   }
 });
+
+test('analyzePrefixAlignment uses maxLen denominator for strict-prefix unequal lengths', () => {
+  const shortMessages: ChatMessage[] = [
+    { role: 'system', content: 'Base system instructions.' },
+  ];
+  const longerMessages: ChatMessage[] = [
+    { role: 'system', content: 'Base system instructions.' },
+    { role: 'user', content: 'Extra trailing user message that extends the prompt.' },
+  ];
+
+  const report = analyzePrefixAlignment(shortMessages, longerMessages);
+  assert.equal(report.lcpChars, report.renderedLenA);
+  assert.equal(report.firstDiffOffset, report.renderedLenA);
+  assert.ok(
+    report.lcpRatio > 0 && report.lcpRatio < 1,
+    `expected 0 < lcpRatio < 1 for strict prefix, got ${report.lcpRatio}`,
+  );
+  assert.equal(report.lcpRatio, report.lcpChars / report.renderedLenB);
+});
+
+test('probeChatCompletion leaves tpotMs and decodeTokensPerSec null when completionTokens === 1', async () => {
+  const server = await createMockServer(async (_req, _bodyText, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    await sleep(10);
+    res.write(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'Yes' } }] })}\n\n`,
+    );
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [],
+        usage: { prompt_tokens: 50, completion_tokens: 1 },
+      })}\n\n`,
+    );
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+
+  try {
+    const metrics = await probeChatCompletion({
+      baseUrl: server.baseUrl,
+      model: 'mock-single-token',
+      messages: [{ role: 'user', content: 'Answer yes' }],
+    });
+
+    assert.equal(metrics.ok, true);
+    assert.equal(metrics.completionTokens, 1);
+    assert.equal(metrics.tpotMs, null);
+    assert.equal(metrics.decodeTokensPerSec, null);
+    assert.equal(metrics.tpotEstimated, false);
+  } finally {
+    await server.close();
+  }
+});
+
+test('probeChatCompletion flushes trailing SSE data line without newline and reads prompt_cache_hit_tokens fallback', async () => {
+  const server = await createMockServer(async (_req, _bodyText, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [{ delta: { reasoning_content: '', reasoning: 'Alt reasoning' } }],
+      })}\n\n`,
+    );
+    await sleep(10);
+    // Final data line terminated by EOF without trailing '\n'
+    res.end(
+      `data: ${JSON.stringify({
+        choices: [{ delta: { content: 'Final piece' } }],
+        usage: {
+          prompt_tokens: 200,
+          completion_tokens: 10,
+          prompt_cache_hit_tokens: 150,
+        },
+      })}`,
+    );
+  });
+
+  try {
+    const metrics = await probeChatCompletion({
+      baseUrl: server.baseUrl,
+      model: 'mock-eof-line',
+      messages: [{ role: 'user', content: 'Test EOF flush' }],
+    });
+
+    assert.equal(metrics.ok, true);
+    assert.equal(metrics.chunkCount, 2);
+    assert.equal(metrics.reasoningChars, 'Alt reasoning'.length);
+    assert.equal(metrics.contentChars, 'Final piece'.length);
+    assert.equal(metrics.outputPreview, 'Final piece');
+    assert.equal(metrics.promptTokens, 200);
+    assert.equal(metrics.completionTokens, 10);
+    assert.equal(metrics.cachedTokens, 150);
+    assert.equal(metrics.cacheHitRatio, 0.75);
+  } finally {
+    await server.close();
+  }
+});
+
+test('probeChatCompletion handles timeout cleanly with ok=false and status=0', async () => {
+  const server = await createMockServer((_req, _bodyText, res) => {
+    const timer = setTimeout(() => {
+      if (!res.writableEnded) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: [DONE]\n\n');
+      }
+    }, 5000);
+    res.once('close', () => {
+      clearTimeout(timer);
+    });
+  });
+
+  try {
+    const metrics = await probeChatCompletion({
+      baseUrl: server.baseUrl,
+      model: 'mock-slow',
+      messages: [{ role: 'user', content: 'Timeout test' }],
+      timeoutMs: 40,
+    });
+
+    assert.equal(metrics.ok, false);
+    assert.equal(metrics.status, 0);
+    assert.ok(metrics.error && metrics.error.length > 0);
+    assert.equal(metrics.ttftMs, null);
+  } finally {
+    await server.close();
+  }
+});
+
+test('probeChatCompletion omits stream_options and does not retry on HTTP 400 when includeUsage is false', async () => {
+  let attempts = 0;
+  let receivedStreamOptions = false;
+  const server = await createMockServer((_req, bodyText, res) => {
+    attempts += 1;
+    const payload = JSON.parse(bodyText) as Record<string, unknown>;
+    if ('stream_options' in payload) {
+      receivedStreamOptions = true;
+    }
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'bad request' }));
+  });
+
+  try {
+    const metrics = await probeChatCompletion({
+      baseUrl: server.baseUrl,
+      model: 'mock-no-retry',
+      messages: [{ role: 'user', content: 'No usage flag' }],
+      includeUsage: false,
+    });
+
+    assert.equal(attempts, 1);
+    assert.equal(receivedStreamOptions, false);
+    assert.equal(metrics.ok, false);
+    assert.equal(metrics.status, 400);
+  } finally {
+    await server.close();
+  }
+});
