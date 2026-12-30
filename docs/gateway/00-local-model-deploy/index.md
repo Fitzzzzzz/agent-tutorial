@@ -120,14 +120,18 @@ flowchart LR
 
 ### 方案 A（macOS Apple Silicon 主推）：`mlx_lm.server`
 
-`mlx-lm` 内置了一个轻量级的 OpenAI 兼容 HTTP 服务器，原生支持流式 SSE、Tool Calling 与 Prefix Prompt Cache：
+`mlx-lm` 内置了一个轻量级的 OpenAI 兼容 HTTP 服务器，原生支持流式 SSE、Tool Calling 与 Prefix Prompt Cache。既可以直接执行命令，也可以把路径写进 `.env` 后用仓库内置脚本一键启动：
 
 ```bash
+# 方式 1：直接启动 mlx_lm.server
 python3 -m mlx_lm server \
   --model ./models/Qwen3-30B-A3B-4bit \
   --host 127.0.0.1 \
   --port 8080 \
   --prompt-cache-size 4
+
+# 方式 2：在 .env 配置 LOCAL_MODEL_PATH / LOCAL_MLX_PYTHON 后一键启动
+npm run gateway:00
 ```
 
 几个在后续网关实验中非常有用的启动参数（可通过 `python3 -m mlx_lm server --help` 查看完整列表）：

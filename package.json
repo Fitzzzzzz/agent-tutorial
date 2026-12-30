@@ -21,6 +21,7 @@
     "harness:07:web": "tsx harness/07-event-stream-ui/web-server.ts",
     "test:sdk": "tsx --test src/mini-agent/*.test.ts",
     "test:harness07": "tsx --test harness/07-event-stream-ui/*.test.ts",
+    "gateway:00": "tsx gateway/00-local-model-deploy/start-engine.ts",
     "gateway:01": "tsx gateway/01-minimal-proxy/index.ts",
     "test:gateway01": "tsx --test gateway/01-minimal-proxy/*.test.ts",
     "eval": "tsx evals/offline.eval.ts",
