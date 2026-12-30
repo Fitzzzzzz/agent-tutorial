@@ -121,6 +121,15 @@ interface ActiveSlotState {
   itlMsList: number[];
 }
 
+function normalizeConfig(
+  config: SchedulerPhysicsConfig,
+): SchedulerPhysicsConfig {
+  return {
+    ...config,
+    maxBatchSize: Math.max(1, Math.floor(config.maxBatchSize)),
+  };
+}
+
 function prefillDurationMs(
   promptTokens: number,
   config: SchedulerPhysicsConfig,
@@ -210,8 +219,9 @@ function finalizeBatchSummary(
 // #region continuous-batching
 export function simulateStaticBatching(
   workload: SimWorkloadRequest[],
-  config: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
+  rawConfig: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
 ): BatchMetricsSummary {
+  const config = normalizeConfig(rawConfig);
   const pending = sortByArrival(workload);
   const timeline: BatchSlotTimelineRow[] = Array.from(
     { length: config.maxBatchSize },
@@ -311,8 +321,9 @@ export function simulateStaticBatching(
 
 export function simulateContinuousBatching(
   workload: SimWorkloadRequest[],
-  config: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
+  rawConfig: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
 ): BatchMetricsSummary {
+  const config = normalizeConfig(rawConfig);
   const pending = sortByArrival(workload);
   const slots: Array<ActiveSlotState | null> = Array.from(
     { length: config.maxBatchSize },
@@ -459,8 +470,9 @@ function buildPdSummary(
 // #region pd-disaggregation
 export function simulateColocatedPd(
   workload: SimWorkloadRequest[],
-  config: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
+  rawConfig: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
 ): PdMetricsSummary {
+  const config = normalizeConfig(rawConfig);
   // Colocated engine shares one GPU between Prefill and Decode:
   // new Prefill requests pause all currently running Decode streams.
   const run = simulateContinuousBatching(workload, config);
@@ -469,8 +481,9 @@ export function simulateColocatedPd(
 
 export function simulateDisaggregatedPd(
   workload: SimWorkloadRequest[],
-  config: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
+  rawConfig: SchedulerPhysicsConfig = DEFAULT_PHYSICS_CONFIG,
 ): PdMetricsSummary {
+  const config = normalizeConfig(rawConfig);
   const sorted = sortByArrival(workload);
 
   // Stage 1: Dedicated Prefill Pool (serialized prefill + KV transfer over network)
@@ -517,7 +530,7 @@ export function simulateDisaggregatedPd(
     }
 
     for (let s = 0; s < config.maxBatchSize; s += 1) {
-      if (
+      while (
         slots[s] === null &&
         readyQueue.length > 0 &&
         readyQueue[0].readyAtMs <= decodeClockMs
@@ -589,10 +602,10 @@ export function runBatchingComparison(
   workload: SimWorkloadRequest[] = DEFAULT_BATCH_WORKLOAD,
   config?: Partial<SchedulerPhysicsConfig>,
 ): BatchComparisonReport {
-  const mergedConfig: SchedulerPhysicsConfig = {
+  const mergedConfig = normalizeConfig({
     ...DEFAULT_PHYSICS_CONFIG,
     ...config,
-  };
+  });
   const staticBatch = simulateStaticBatching(workload, mergedConfig);
   const continuousBatch = simulateContinuousBatching(workload, mergedConfig);
 
@@ -624,10 +637,10 @@ export function runPdComparison(
   workload: SimWorkloadRequest[] = DEFAULT_PD_WORKLOAD,
   config?: Partial<SchedulerPhysicsConfig>,
 ): PdComparisonReport {
-  const mergedConfig: SchedulerPhysicsConfig = {
+  const mergedConfig = normalizeConfig({
     ...DEFAULT_PHYSICS_CONFIG,
     ...config,
-  };
+  });
   const colocated = simulateColocatedPd(workload, mergedConfig);
   const disaggregated = simulateDisaggregatedPd(workload, mergedConfig);
 

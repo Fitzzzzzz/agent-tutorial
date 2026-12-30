@@ -25,6 +25,7 @@ import {
   runBatchingComparison,
   runPdComparison,
   simulateContinuousBatching,
+  simulateDisaggregatedPd,
   simulateStaticBatching,
 } from './scheduler-sim.js';
 import type { ChatMessage, KvRequestSpec, ToolDefinition } from './types.js';
@@ -787,4 +788,173 @@ test('runAllSimulations aggregates kv, batching, and pd reports with timestamp',
   assert.equal(all.kv.pagedCow.oomRejected, 0);
   assert.ok(all.batching.throughputGainPct > 0);
   assert.ok(all.pd.maxItlReductionPct > 0);
+});
+
+test('KV and scheduler simulators handle empty workloads cleanly', () => {
+  const kv = runKvCacheComparison([]);
+  assert.equal(kv.contiguous.admittedRequests, 0);
+  assert.equal(kv.contiguous.physicalBlocksUsed, 0);
+  assert.equal(kv.pagedCow.admittedRequests, 0);
+  assert.equal(kv.pagedCow.physicalBlocksUsed, 0);
+  assert.equal(kv.physicalBlockReductionPct, 0);
+
+  const batching = runBatchingComparison([]);
+  assert.equal(batching.staticBatch.makespanMs, 0);
+  assert.equal(batching.staticBatch.traces.length, 0);
+  assert.equal(batching.continuousBatch.makespanMs, 0);
+  assert.equal(batching.continuousBatch.traces.length, 0);
+  assert.equal(batching.throughputGainPct, 0);
+  assert.equal(batching.makespanReductionPct, 0);
+
+  const pd = runPdComparison([]);
+  assert.equal(pd.colocated.makespanMs, 0);
+  assert.equal(pd.colocated.decodeMaxItlMs, null);
+  assert.equal(pd.disaggregated.makespanMs, 0);
+  assert.equal(pd.disaggregated.decodeMaxItlMs, null);
+  assert.equal(pd.maxItlReductionPct, 0);
+});
+
+test('PagedKvAllocator scopes partial prefix tail hash by block position', () => {
+  const allocator = new PagedKvAllocator(16, 16);
+  const reqShort: KvRequestSpec = {
+    id: 'short-tail',
+    label: '20-token prefix (b0 + b1:tail:4)',
+    prefixGroup: 'pos-sys',
+    prefixTokens: 20,
+    uniquePromptTokens: 0,
+    decodeTokens: 0,
+    maxModelLen: 64,
+  };
+  const reqLong: KvRequestSpec = {
+    id: 'long-tail',
+    label: '36-token prefix (b0 + b1 + b2:tail:4)',
+    prefixGroup: 'pos-sys',
+    prefixTokens: 36,
+    uniquePromptTokens: 0,
+    decodeTokens: 0,
+    maxModelLen: 64,
+  };
+
+  assert.equal(allocator.admitPrefixAndPrompt(reqShort), true);
+  assert.equal(allocator.admitPrefixAndPrompt(reqLong), true);
+
+  const tableShort = allocator.getBlockTable(reqShort.id);
+  const tableLong = allocator.getBlockTable(reqLong.id);
+  assert.equal(tableShort.length, 2);
+  assert.equal(tableLong.length, 3);
+
+  // Block 0 is genuinely shared, but tail at block 1 must NOT collide with tail at block 2
+  assert.equal(tableShort[0], tableLong[0]);
+  assert.notEqual(tableShort[1], tableLong[1]);
+  assert.notEqual(tableShort[1], tableLong[2]);
+  assert.equal(allocator.getSummary(2).sharedBlocksSaved, 1);
+});
+
+test('PagedKvAllocator detaches refCount===1 partial prefix block before in-place mutation', () => {
+  const allocator = new PagedKvAllocator(16, 16);
+  const reqA: KvRequestSpec = {
+    id: 'mutate-a',
+    label: 'Mutates partial tail in place',
+    prefixGroup: 'detach-sys',
+    prefixTokens: 20,
+    uniquePromptTokens: 4,
+    decodeTokens: 0,
+    maxModelLen: 64,
+  };
+  const reqB: KvRequestSpec = {
+    id: 'fresh-b',
+    label: 'Arrives after A mutated tail',
+    prefixGroup: 'detach-sys',
+    prefixTokens: 20,
+    uniquePromptTokens: 0,
+    decodeTokens: 0,
+    maxModelLen: 64,
+  };
+
+  assert.equal(allocator.admitPrefixAndPrompt(reqA), true);
+  assert.equal(allocator.admitPrefixAndPrompt(reqB), true);
+
+  const tableA = allocator.getBlockTable(reqA.id);
+  const tableB = allocator.getBlockTable(reqB.id);
+  assert.equal(tableA[0], tableB[0]);
+  assert.notEqual(tableA[1], tableB[1]);
+
+  allocator.release(reqA.id);
+  allocator.release(reqB.id);
+  assert.equal(allocator.getFreeBlockCount(), 16);
+});
+
+test('PagedKvAllocator rolls back decode-phase OOM cleanly and guards unknown requestId', () => {
+  const allocator = new PagedKvAllocator(4, 16);
+  // Unknown requestId must return false without incrementing oomRejected
+  assert.equal(allocator.appendTokens('non-existent', 10), false);
+  assert.equal(allocator.getSummary(0).oomRejected, 0);
+
+  const req1: KvRequestSpec = {
+    id: 'fit-1',
+    label: 'Fits in 3 blocks',
+    prefixGroup: 'tight-sys',
+    prefixTokens: 32, // 2 shared prefix blocks
+    uniquePromptTokens: 0,
+    decodeTokens: 16, // +1 private block -> 3 total, 1 free left
+    maxModelLen: 64,
+  };
+  const req2: KvRequestSpec = {
+    id: 'oom-decode-2',
+    label: 'Admits prefix but OOMs in decode',
+    prefixGroup: 'tight-sys',
+    prefixTokens: 32, // shares 2 prefix blocks
+    uniquePromptTokens: 0,
+    decodeTokens: 32, // needs 2 private blocks, only 1 free -> OOM!
+    maxModelLen: 64,
+  };
+
+  assert.equal(allocator.admitAndDecode(req1), true);
+  assert.equal(allocator.admitAndDecode(req2), false);
+
+  const summary = allocator.getSummary(2);
+  assert.equal(summary.admittedRequests, 1);
+  assert.equal(summary.oomRejected, 1);
+  assert.equal(summary.sharedBlocksSaved, 0);
+  assert.equal(summary.physicalBlocksUsed, 3);
+  assert.equal(allocator.getFreeBlockCount(), 1);
+
+  // Also verify via runKvCacheComparison
+  const report = runKvCacheComparison([req1, req2], { totalBlocks: 4, blockSize: 16 });
+  assert.equal(report.pagedCow.admittedRequests, 1);
+  assert.equal(report.pagedCow.oomRejected, 1);
+  assert.equal(report.pagedCow.sharedBlocksSaved, 0);
+  assert.equal(report.pagedCow.physicalBlocksUsed, 3);
+});
+
+test('simulateDisaggregatedPd handles outputTokens === 1 and reuses slots on same tick', () => {
+  const workload = [
+    { id: 'pd-one-1', label: 'Single 1', arrivalMs: 0, promptTokens: 128, outputTokens: 1 },
+    { id: 'pd-one-2', label: 'Single 2', arrivalMs: 0, promptTokens: 128, outputTokens: 1 },
+    { id: 'pd-multi-3', label: 'Multi 3', arrivalMs: 0, promptTokens: 128, outputTokens: 3 },
+  ];
+
+  const res = simulateDisaggregatedPd(workload, {
+    ...DEFAULT_PHYSICS_CONFIG,
+    maxBatchSize: 1,
+  });
+
+  assert.equal(res.traces.length, 3);
+  const t1 = res.traces.find((t) => t.id === 'pd-one-1');
+  const t2 = res.traces.find((t) => t.id === 'pd-one-2');
+  const t3 = res.traces.find((t) => t.id === 'pd-multi-3');
+  assert.ok(t1 && t2 && t3);
+  assert.equal(t1.itlMsList.length, 0);
+  assert.equal(t1.finishMs, t1.firstTokenMs);
+  assert.equal(t2.itlMsList.length, 0);
+  assert.equal(t2.finishMs, t2.firstTokenMs);
+  assert.equal(t3.itlMsList.length, 2);
+  assert.ok(t3.finishMs > t3.firstTokenMs);
+
+  // Defensive guard: maxBatchSize <= 0 clamps to 1 and terminates cleanly
+  const clamped = simulateDisaggregatedPd(workload, {
+    ...DEFAULT_PHYSICS_CONFIG,
+    maxBatchSize: 0,
+  });
+  assert.equal(clamped.traces.length, 3);
 });

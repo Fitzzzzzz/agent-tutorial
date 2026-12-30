@@ -81,6 +81,10 @@ export class ContiguousKvAllocator {
   }
 
   allocate(req: KvRequestSpec): boolean {
+    if (this.allocations.has(req.id)) {
+      this.release(req.id);
+    }
+
     const reservedBlocks = Math.ceil(req.maxModelLen / this.blockSize);
     if (reservedBlocks <= 0) {
       return true;
@@ -239,6 +243,10 @@ export class PagedKvAllocator {
   }
 
   admitPrefixAndPrompt(req: KvRequestSpec): boolean {
+    if (this.requestTables.has(req.id)) {
+      this.release(req.id);
+    }
+
     const prevSharedBlocksSaved = this.sharedBlocksSaved;
     const prevCowCopies = this.cowCopies;
     const table: number[] = [];
@@ -265,7 +273,7 @@ export class PagedKvAllocator {
         }
 
         if (tailPrefixTokens > 0) {
-          const tailHash = `${req.prefixGroup}:tail:${tailPrefixTokens}`;
+          const tailHash = `${req.prefixGroup}:b${fullPrefixBlocks}:tail:${tailPrefixTokens}`;
           if (
             !this.attachPrefixBlock(
               tailHash,
@@ -291,7 +299,34 @@ export class PagedKvAllocator {
     return true;
   }
 
+  admitAndDecode(req: KvRequestSpec): boolean {
+    if (this.requestTables.has(req.id)) {
+      this.release(req.id);
+    }
+
+    const prevSharedBlocksSaved = this.sharedBlocksSaved;
+    const prevCowCopies = this.cowCopies;
+    const prevOomRejected = this.oomRejected;
+
+    if (!this.admitPrefixAndPrompt(req)) {
+      return false;
+    }
+
+    if (req.decodeTokens > 0 && !this.appendTokensInternal(req.id, req.decodeTokens)) {
+      this.release(req.id);
+      this.sharedBlocksSaved = prevSharedBlocksSaved;
+      this.cowCopies = prevCowCopies;
+      this.oomRejected = prevOomRejected + 1;
+      return false;
+    }
+
+    return true;
+  }
+
   appendTokens(requestId: string, count: number): boolean {
+    if (!this.requestTables.has(requestId)) {
+      return false;
+    }
     if (!this.appendTokensInternal(requestId, count)) {
       this.oomRejected += 1;
       return false;
@@ -537,14 +572,7 @@ export function runKvCacheComparison(
 
   for (const req of workload) {
     contiguousAllocator.allocate(req);
-
-    const admitted = pagedAllocator.admitPrefixAndPrompt(req);
-    if (admitted && req.decodeTokens > 0) {
-      const decoded = pagedAllocator.appendTokens(req.id, req.decodeTokens);
-      if (!decoded) {
-        pagedAllocator.release(req.id);
-      }
-    }
+    pagedAllocator.admitAndDecode(req);
   }
 
   const contiguous = contiguousAllocator.getSummary(workload.length);
